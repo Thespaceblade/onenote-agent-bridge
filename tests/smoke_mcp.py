@@ -16,4 +16,6 @@ async def main():
             kinds = [c.type for c in res.content]
             print("view_page:", kinds, res.content[0].text[:160])
             assert "image" in kinds
+            res = await s.call_tool("view_images", {"page": "IP Formulations"})
+            print("view_images:", [c.type for c in res.content], res.content[0].text[:100])
 asyncio.run(main())

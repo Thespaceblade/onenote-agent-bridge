@@ -47,6 +47,14 @@ Measured on 2026-12-05 across 208 real pages (174 with ink):
 - Text tools (`search`, `skim`, `read_page`) take under 0.1 s.
 - Loading the index takes about 0.1 s and 30 MB.
 
+### Pasted images (`view_images`)
+
+Screenshots, slides, photos and PDF printouts pasted into a page are stored as ordinary image files in the same cache. The bridge links them to pages like this:
+- The cache's index file (`cache/00000001.bin`) has records of `[16-byte id][ff ff ff ff][SHA-1 of the image]`.
+- A page's blob refers to each image as `[16-byte id][extension in UTF-16, e.g. ".png"]`.
+
+So the path is page, then image id, then hash, then image file. 64×64 attachment icons are skipped. Images are returned in page order, downscaled to 1,400 px and compressed (PNG for compact screenshots, otherwise JPEG), at about 20–160 KB each. `read_page` still has OneNote's OCR text of each image for searching.
+
 ### Finding unlabeled work
 
 - **`skim`** previews many pages in one call: what each page starts with (often a pasted problem), its first handwriting, the number of handwritten words, images and attachments.
@@ -121,6 +129,7 @@ args = ["run", "--directory", "/Users/YOU/Personal Code Projects/onenote-agent-b
 | `skim(notebook?, section?, since?, until?)` | `onenote skim -n "Biology" --since 1w` | preview many pages at once |
 | `read_page(page, notebook?, format)` | `onenote read "Lecture 5"` | page as Markdown, split into prompt/handwriting blocks |
 | `view_page(page, notebook?, part?)` | `onenote view "Lecture 5" -o out/` | **real handwriting rendered to PNG** |
+| `view_images(page, notebook?, start?, limit?)` | `onenote images "Lecture 5" -o out/` | **the actual images pasted on the page** |
 | `search(query, notebook?, since?, fuzzy?)` | `onenote search "cell membrane"` | titles, typed text, handwriting, image OCR (typo-tolerant) |
 | `index_status` | `onenote status` | whether OneNote is running, and index age per notebook |
 

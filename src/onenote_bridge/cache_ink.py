@@ -149,7 +149,7 @@ def _read_stable(path: Path) -> bytes:
 # Per-file facts, keyed by (mtime_ns, size) so they're recomputed only when a blob changes.
 # Searching uses mmap, so blobs are never loaded into Python memory just to be scanned.
 _file_kind: dict[Path, tuple[tuple[int, int], str]] = {}  # "image" | "ink" | "other"
-_miss_memo: dict[tuple[bytes, bytes | None], tuple] = {}  # (guid, title) -> ink-file state at miss
+_miss_memo: dict[tuple, tuple] = {}  # (guid, title, require_ink) -> file state at miss
 _lock = threading.Lock()
 
 
@@ -172,7 +172,8 @@ def _kind(path: Path, sig: tuple[int, int]) -> str:
     return kind
 
 
-def _ink_files(cache_dir: Path) -> list[tuple[Path, tuple[int, int], float]]:
+def _object_files(cache_dir: Path, kinds: tuple[str, ...] = ("ink",)) -> list[tuple[Path, tuple[int, int], float]]:
+    """Cache blobs holding OneNote objects (not pasted images), newest first."""
     out = []
     for f in cache_dir.glob("*.bin"):
         try:
@@ -180,7 +181,7 @@ def _ink_files(cache_dir: Path) -> list[tuple[Path, tuple[int, int], float]]:
         except OSError:
             continue
         sig = (st.st_mtime_ns, st.st_size)
-        if _kind(f, sig) == "ink":
+        if _kind(f, sig) in kinds:
             out.append((f, sig, st.st_mtime))
     for gone in [p for p in _file_kind if p.parent == cache_dir and not p.exists()]:
         del _file_kind[gone]
@@ -191,23 +192,26 @@ def warm_up(cache_dir: Path = CACHE_DIR) -> None:
     """Classify cache files ahead of the first view_page call (runs in a background thread)."""
     try:
         with _lock:
-            _ink_files(cache_dir)
+            _object_files(cache_dir)
     except Exception:
         pass
 
 
-def find_page_blob(page_guid: str, title: str = "", cache_dir: Path = CACHE_DIR) -> tuple[Path, bytes] | None:
-    """Newest cache blob that contains this page's GUID and ink strokes. A blob can also mention
-    other pages' GUIDs (links, page lists), so prefer one that also carries the page's title."""
+def find_page_blob(page_guid: str, title: str = "", cache_dir: Path = CACHE_DIR,
+                   require_ink: bool = True) -> tuple[Path, bytes] | None:
+    """Newest cache blob that contains this page's GUID (and ink strokes, unless require_ink=False).
+    A blob can also mention other pages' GUIDs (links, page lists), so prefer one that also
+    carries the page's title."""
     try:
         key = uuid.UUID(page_guid.strip("{}")).bytes_le
     except ValueError:
         return None
     title_key = title.strip().encode("utf-16-le") if title.strip() else None
     with _lock:
-        files = _ink_files(cache_dir)
+        files = _object_files(cache_dir, ("ink",) if require_ink else ("ink", "other"))
         state = tuple((f.name, sig) for f, sig, _ in files)
-        if _miss_memo.get((key, title_key)) == state:
+        memo_key = (key, title_key, require_ink)
+        if _miss_memo.get(memo_key) == state:
             return None  # nothing changed since we last failed to find this page
         fallback = None
         for f, _sig, _ in files:
@@ -223,7 +227,7 @@ def find_page_blob(page_guid: str, title: str = "", cache_dir: Path = CACHE_DIR)
             fallback = fallback or f
         if fallback:
             return fallback, _read_stable(fallback)
-        _miss_memo[(key, title_key)] = state
+        _miss_memo[memo_key] = state
         return None
 
 
