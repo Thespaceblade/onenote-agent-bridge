@@ -1,10 +1,12 @@
 # OneNote Agent Bridge
 
-Let AI agents (Claude Code, Claude Desktop, Codex, Cursor and others) **read your OneNote notebooks on a Mac**, including **handwritten notes**. There are no screenshots, no computer use and no cloud sign-in.
+Let AI agents (Claude Code, Claude Desktop, Codex, Cursor and others) **read your OneNote notebooks on a Mac**, including **handwritten notes and math**. There are no screenshots, no computer use and no cloud sign-in.
 
-It's **read-only** and **local**: it reads the search index that OneNote for Mac already keeps on disk, and it never writes to OneNote's files or sends your notes anywhere. Your notes only leave the Mac when an agent you're using reads a page into its own conversation.
+It's **read-only** and **local**: it reads two things OneNote for Mac already keeps on disk, its search index (for text) and its page cache (for the actual pen strokes). It never writes to OneNote's files or sends your notes anywhere. Your notes only leave the Mac when an agent you're using reads a page into its own conversation.
 
 ## How it works
+
+### Text: the search index
 
 OneNote for Mac keeps a SQLite full-text search index for every open notebook:
 
@@ -25,6 +27,23 @@ That index holds:
 
 The bridge **byte-copies** each index into a private temp folder and queries the copy, so it never takes a lock on a file OneNote is writing. It reloads a notebook automatically whenever its index changes.
 
+### Real handwriting: the page cache (`view_page`)
+
+Handwriting recognition turns math into fragments like "min2x; st". To check handwritten work, an agent needs to see the strokes themselves. OneNote's working copy of each page lives in `.../OneNote/15.0/cache/*.bin`. Most of those blobs are pasted images. The rest hold OneNote objects in the MS-ONESTORE property-set encoding, where every pen stroke is an object whose first property is `InkPath` (`0x1C00340B`):
+
+- `InkPath` is a list of LEB128 varints, zig-zag signed: first `2·N`, then `N` values.
+- Those values are split into equal-length channels (X, Y, pressure), each one an absolute start value followed by deltas.
+- X and Y are **absolute page coordinates in HIMETRIC** (1/100 mm).
+
+The bridge finds the newest cache blob that contains the page's GUID (the same GUID the search index uses), decodes every stroke and draws it to PNG with Pillow. It runs entirely on-device and updates within seconds of OneNote syncing the page. This format was reverse-engineered on 2026-12-05 (OneNote for Mac 16.x) and checked visually against real pages.
+
+### Finding unlabeled work
+
+- **`skim`** previews many pages in one call: what each page starts with (often a pasted problem), its first handwriting, the number of handwritten words, images and attachments.
+- **`read_page`** splits a page into **blocks** that pair each prompt (typed text, pasted-image OCR) with the handwriting under it.
+- **`search`** is typo-tolerant. It matches OneNote's alternate readings and near-misses, such as "bijective" for "objective".
+- Time filters such as `today`, `yesterday`, `3h`, `2d`, `1w` or ISO dates work on `recent_pages`, `skim`, `search` and `list_pages`. `recent_pages(handwritten_only=true)` finds written work.
+
 ### Freshness
 
 Measured on 2026-12-05: while you write (on this Mac or on another device such as an iPad), an edit reaches the index **about 15–20 seconds** after it syncs, **as long as OneNote for Mac is running**. It can sit hidden in the background. If OneNote isn't running, agents see the notes as they were the last time it was open. The `index_status` tool tells agents which case they're in.
@@ -32,10 +51,12 @@ Measured on 2026-12-05: while you write (on this Mac or on another device such a
 ### Limits
 
 - Only notebooks that are **open in OneNote for Mac** are available. To make one visible to agents, open it (File › Open).
-- Handwriting comes through as words only. **Math notation, diagrams, drawings and spatial layout aren't captured**, and recognition errors happen on messy handwriting.
+- In *text* form, handwriting is words only: math, diagrams and layout are lost. Use `view_page` to see the real strokes.
+- `view_page` draws **ink only**, in black. Typed text and pasted images aren't drawn on it; `read_page` has those. Pen colors and highlighters aren't reproduced. Strokes you erased could still appear if the cache hasn't been compacted yet.
+- `view_page` needs the page to be in OneNote for Mac's cache, which means a notebook that's open in OneNote for Mac and has synced.
 - There's no table structure: tables pasted as images come through as an OCR list.
 - Page order within a section isn't stored in the index, so pages are listed newest-edit first.
-- Microsoft could change this undocumented index format in a future OneNote update.
+- Microsoft could change these undocumented formats in a future OneNote update.
 
 ## Install
 
@@ -86,21 +107,23 @@ args = ["run", "--directory", "/Users/YOU/Personal Code Projects/onenote-agent-b
 |---|---|---|
 | `list_notebooks` | `onenote notebooks` | open notebooks with their sections |
 | `list_pages(notebook?, section?)` | `onenote pages -n "Biology" -s "Unit 2"` | pages, newest first |
-| `recent_pages(limit)` | `onenote recent` | what you edited most recently |
-| `read_page(page, notebook?, format)` | `onenote read "Lecture 5"` | page as Markdown (or `--text`) |
-| `search(query, notebook?)` | `onenote search "cell membrane"` | titles, typed text, handwriting, image OCR |
+| `recent_pages(limit, since?, handwritten_only?)` | `onenote recent --handwritten --since today` | what you edited most recently, with previews |
+| `skim(notebook?, section?, since?, until?)` | `onenote skim -n "Biology" --since 1w` | preview many pages at once |
+| `read_page(page, notebook?, format)` | `onenote read "Lecture 5"` | page as Markdown, split into prompt/handwriting blocks |
+| `view_page(page, notebook?, part?)` | `onenote view "Lecture 5" -o out/` | **real handwriting rendered to PNG** |
+| `search(query, notebook?, since?, fuzzy?)` | `onenote search "cell membrane"` | titles, typed text, handwriting, image OCR (typo-tolerant) |
 | `index_status` | `onenote status` | whether OneNote is running, and index age per notebook |
 
-`page` can be the page id from any listing, or a title (the most recently edited match wins). Add `--json` to CLI commands for machine-readable output.
+`page` can be the page id from any listing, or a title (matched exactly, then as a substring, then fuzzily; the most recently edited match wins). Add `--json` to CLI commands for machine-readable output.
 
 ## Privacy
 
 - Nothing is uploaded and there are no network calls. It doesn't use a Microsoft login or the Graph API.
-- It never writes to OneNote's container; only temporary copies of the index are opened.
+- It never writes to OneNote's container. Only temporary copies of the index are opened, and cache blobs are only read.
 - `.gitignore` excludes `*.db` and `demo-output*` so note content can't be committed by accident.
 
 ## Development
 
 ```bash
-uv run python tests/smoke_mcp.py   # starts the server over stdio and calls a tool
+uv run python tests/smoke_mcp.py   # starts the server over stdio and calls recent_pages and view_page (needs your own notes)
 ```

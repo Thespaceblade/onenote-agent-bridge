@@ -23,13 +23,14 @@ from __future__ import annotations
 
 import os
 import re
+import difflib
 import shutil
 import sqlite3
 import subprocess
 import tempfile
 import threading
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 INDEX_DIR = Path(
@@ -102,51 +103,117 @@ class Page:
     def has_ink(self) -> bool:
         return any(e.kind == "ink" for e in self.elements)
 
-    def to_text(self) -> str:
-        """Body as plain text: typed paragraphs on their own lines, ink words joined into lines."""
-        out: list[str] = []
-        ink_line: list[str] = []
+    def _body_elements(self) -> list[Element]:
+        els = self.elements
+        if els and els[0].kind == "text" and els[0].text.strip() == self.title:
+            els = els[1:]  # page title is shown separately
+        return els
 
-        def flush():
-            if ink_line:
-                out.append(" ".join(ink_line))
-                ink_line.clear()
+    def blocks(self) -> list[dict]:
+        """Split the page into blocks: a 'prompt' (typed text, pasted image OCR, attachments)
+        followed by the handwriting written after it. Unlabelled problems usually start with a
+        pasted screenshot or typed prompt, so this pairs each prompt with the work under it."""
+        blocks: list[dict] = []
+        cur = {"prompt": [], "work": []}
+        line: list[str] = []
 
-        for i, e in enumerate(self.elements):
-            if i == 0 and e.kind == "text" and e.text.strip() == self.title:
-                continue  # page title is shown separately
+        def flush_line():
+            if line:
+                cur["work"].append(" ".join(line))
+                line.clear()
+
+        for e in self._body_elements():
             if e.kind == "ink":
                 if e.text == LINE_BREAK:
-                    flush()
+                    flush_line()
                 else:
-                    ink_line.append(e.text)
-            else:
-                flush()
-                if e.kind == "file":
-                    out.append(f"[attachment: {e.text}]")
-                elif e.kind == "image":
-                    lines = [l.strip() for l in e.text.strip().splitlines() if l.strip()]
-                    out.append("[image text]\n" + "\n".join(f"> {l}" for l in lines))
-                elif e.text.strip():
-                    out.append(e.text.strip())
-        flush()
+                    line.append(e.text)
+                continue
+            flush_line()
+            if cur["work"]:  # new prompt after some handwriting -> start a new block
+                blocks.append(cur)
+                cur = {"prompt": [], "work": []}
+            if e.kind == "file":
+                cur["prompt"].append(f"[attachment: {e.text}]")
+            elif e.kind == "image":
+                lines = [l.strip() for l in e.text.strip().splitlines() if l.strip()]
+                if lines:
+                    cur["prompt"].append("[image text]\n" + "\n".join(f"> {l}" for l in lines))
+            elif e.text.strip():
+                cur["prompt"].append(e.text.strip())
+        flush_line()
+        if cur["prompt"] or cur["work"]:
+            blocks.append(cur)
+        for i, b in enumerate(blocks, 1):
+            b["n"] = i
+        return blocks
+
+    def stats(self) -> dict:
+        ink_words = sum(1 for e in self.elements if e.kind == "ink" and e.text != LINE_BREAK)
+        return {
+            "handwritten_words": ink_words,
+            "typed_paragraphs": sum(1 for e in self._body_elements() if e.kind == "text"),
+            "images": sum(1 for e in self.elements if e.kind == "image"),
+            "attachments": [e.text for e in self.elements if e.kind == "file"],
+            "blocks": len(self.blocks()),
+        }
+
+    def to_text(self) -> str:
+        """Plain-text body. Pages with handwriting are split into numbered blocks."""
+        blocks = self.blocks()
+        out: list[str] = []
+        numbered = self.has_ink() and len(blocks) > 1
+        for b in blocks:
+            if numbered:
+                out.append(f"--- block {b['n']} ---")
+            out.extend(b["prompt"])
+            if b["work"]:
+                if numbered or b["prompt"]:
+                    out.append("[handwriting]")
+                out.extend(b["work"])
         return "\n".join(out)
 
     def to_markdown(self, include_meta: bool = True) -> str:
         parts = [f"# {self.title or '(untitled)'}"]
         if include_meta:
             mod = self.modified.strftime("%Y-%m-%d %H:%M") if self.modified else "unknown"
-            parts.append(f"*{self.notebook} › {self.section} · last edited {mod}*")
+            parts.append(f"*{self.notebook} › {self.section} · last edited {mod} · id {self.id}*")
+            notes = []
             if any(e.kind == "image" for e in self.elements):
-                parts.append("> `[image text]` blocks are OneNote's OCR of pasted images or screenshots.")
+                notes.append("`[image text]` = OneNote's OCR of a pasted image/screenshot (often the problem statement).")
             if self.has_ink():
-                parts.append(
-                    "> Handwritten parts are OneNote's own handwriting recognition "
-                    "(best guess per word); math, drawings and layout are not captured."
+                notes.append(
+                    "`[handwriting]` = OneNote's handwriting recognition, best guess per word. Math, "
+                    "drawings and layout are lost; use view_page to see the actual handwriting."
                 )
+                if len(self.blocks()) > 1:
+                    notes.append("Blocks pair each prompt with the handwriting written under it.")
+            if notes:
+                parts.append("\n".join(f"> {n}" for n in notes))
         body = self.to_text()
         parts.append(body if body else "*(no text or recognised handwriting on this page yet)*")
         return "\n\n".join(parts)
+
+    def preview(self, chars: int = 240) -> dict:
+        """Compact description for skimming many pages at once."""
+        blocks = self.blocks()
+        first_prompt = next((p for b in blocks for p in b["prompt"]), "")
+        first_work = next((w for b in blocks for w in b["work"]), "")
+        squash = lambda t: re.sub(r"\s+", " ", t.replace("[image text]", "").replace("> ", "")).strip()[:chars]
+        return {
+            **self.summary(),
+            **self.stats(),
+            "starts_with": squash(first_prompt) or None,
+            "first_handwriting": squash(first_work) or None,
+        }
+
+    def words(self) -> set[str]:
+        """Every lower-cased word on the page, including handwriting alternates (for fuzzy search)."""
+        ws: set[str] = set(re.findall(r"\w+", self.title.lower()))
+        for e in self.elements:
+            src = " ".join(alternates(e.raw)) if e.kind == "ink" else e.text
+            ws.update(re.findall(r"\w+", src.lower()))
+        return ws
 
 
 @dataclass
@@ -289,15 +356,26 @@ class OneNoteIndex:
         exact = [n for n in nbs if n.notebook_id == notebook or n.title.lower() == q]
         return exact or [n for n in nbs if q in n.title.lower()]
 
-    def all_pages(self, notebook: str | None = None, section: str | None = None) -> list[Page]:
+    def all_pages(
+        self,
+        notebook: str | None = None,
+        section: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+    ) -> list[Page]:
         pages = [p for nb in self.find_notebooks(notebook) for p in nb.pages.values()]
         if section:
             q = section.lower().strip()
             pages = [p for p in pages if p.section_id == section or q in p.section.lower()]
+        lo, hi = parse_when(since), parse_when(until, end=True)
+        if lo:
+            pages = [p for p in pages if p.modified and p.modified >= lo]
+        if hi:
+            pages = [p for p in pages if p.modified and p.modified < hi]
         return pages
 
     def get_page(self, page: str, notebook: str | None = None) -> Page:
-        """Look up by page id, else by title (exact, then substring); newest wins."""
+        """Look up by page id, else by title (exact, then substring, then fuzzy); newest wins."""
         pages = self.all_pages(notebook)
         for p in pages:
             if p.id == page:
@@ -307,30 +385,78 @@ class OneNoteIndex:
             p for p in pages if q in p.title.lower()
         ]
         if not matches:
-            raise KeyError(f"No page matching {page!r}. Try search or list_pages.")
-        return max(matches, key=lambda p: p.modified or datetime.min.replace(tzinfo=timezone.utc))
+            titles = {p.title.lower(): p for p in pages if p.title}
+            close = difflib.get_close_matches(q, list(titles), n=3, cutoff=0.75)
+            matches = [titles[t] for t in close]
+        if not matches:
+            raise KeyError(f"No page matching {page!r}. Try search, skim or list_pages.")
+        return max(matches, key=_mod_key)
 
-    def recent_pages(self, limit: int = 10, notebook: str | None = None) -> list[Page]:
-        pages = [p for p in self.all_pages(notebook) if p.modified]
-        return sorted(pages, key=lambda p: p.modified, reverse=True)[:limit]
+    def recent_pages(
+        self,
+        limit: int = 10,
+        notebook: str | None = None,
+        since: str | None = None,
+        handwritten_only: bool = False,
+    ) -> list[Page]:
+        pages = [p for p in self.all_pages(notebook, since=since) if p.modified]
+        if handwritten_only:
+            pages = [p for p in pages if p.has_ink()]
+        return sorted(pages, key=_mod_key, reverse=True)[:limit]
 
-    def search(self, query: str, notebook: str | None = None, limit: int = 20) -> list[dict]:
+    def skim(
+        self,
+        notebook: str | None = None,
+        section: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        limit: int = 40,
+    ) -> list[dict]:
+        """Preview many pages at once (newest first): what each starts with, how much handwriting, etc."""
+        pages = sorted(self.all_pages(notebook, section, since, until), key=_mod_key, reverse=True)
+        return [p.preview() for p in pages[:limit]]
+
+    def search(
+        self,
+        query: str,
+        notebook: str | None = None,
+        limit: int = 20,
+        since: str | None = None,
+        until: str | None = None,
+        fuzzy: bool = True,
+    ) -> list[dict]:
+        """All query words must appear (title, typed text, image OCR or handwriting incl. alternates).
+        With fuzzy=True, a word also matches near-misses (e.g. OneNote misreading 'objective' as
+        'bijective'), which matters for handwriting."""
         terms = [t for t in re.findall(r"\w+", query.lower()) if t]
         if not terms:
             return []
         hits = []
-        for p in self.all_pages(notebook):
+        for p in self.all_pages(notebook, since=since, until=until):
+            words = p.words()
             body = p.to_text()
             hay = f"{p.title}\n{body}".lower()
-            # also match handwriting alternates so a misrecognised word can still be found
-            alt_hay = " ".join(a.lower() for e in p.elements if e.kind == "ink" for a in alternates(e.raw))
-            if not all(t in hay or t in alt_hay for t in terms):
-                continue
-            score = sum(hay.count(t) for t in terms) + (5 if all(t in p.title.lower() for t in terms) else 0)
-            idx = min((hay.find(t) for t in terms if t in hay), default=0)
-            start = max(0, idx - 80)
-            snippet = re.sub(r"\s+", " ", f"{p.title}\n{body}"[start : idx + 160]).strip()
-            hits.append({**p.summary(), "score": score, "snippet": snippet})
+            score, matched = 0.0, []
+            for t in terms:
+                if t in words or t in hay:
+                    score += 1 + hay.count(t) * 0.2
+                    matched.append(t)
+                    continue
+                if fuzzy and len(t) >= 4:
+                    close = difflib.get_close_matches(t, words, n=1, cutoff=0.8)
+                    if close:
+                        score += 0.6
+                        matched.append(close[0])
+                        continue
+                break
+            else:
+                if all(t in p.title.lower() for t in terms):
+                    score += 5
+                low = hay
+                idx = min((low.find(m) for m in matched if m in low), default=0)
+                start = max(0, idx - 80)
+                snippet = re.sub(r"\s+", " ", f"{p.title}\n{body}"[start : idx + 200]).strip()
+                hits.append({**p.summary(), "score": round(score, 2), "matched": matched, "snippet": snippet})
         hits.sort(key=lambda h: (h["score"], h["modified"] or ""), reverse=True)
         return hits[:limit]
 
@@ -364,6 +490,39 @@ class OneNoteIndex:
                 for n in nbs
             ],
         }
+
+
+def _mod_key(p: "Page") -> datetime:
+    return p.modified or datetime.min.replace(tzinfo=timezone.utc)
+
+
+def parse_when(value: str | None, end: bool = False) -> datetime | None:
+    """Accepts ISO dates/times, 'today', 'yesterday', or relative spans like '3h', '2d', '1w'.
+    With end=True a bare date means the end of that day."""
+    if not value:
+        return None
+    v = value.strip().lower()
+    now = datetime.now().astimezone()
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    if v == "today":
+        return midnight + timedelta(days=1) if end else midnight
+    if v == "yesterday":
+        return midnight if end else midnight - timedelta(days=1)
+    m = re.fullmatch(r"(\d+)\s*(m|min|h|d|w)", v)
+    if m:
+        n, unit = int(m.group(1)), m.group(2)
+        delta = {"m": timedelta(minutes=n), "min": timedelta(minutes=n), "h": timedelta(hours=n),
+                 "d": timedelta(days=n), "w": timedelta(weeks=n)}[unit]
+        return now - delta
+    try:
+        dt = datetime.fromisoformat(value.strip())
+    except ValueError as e:
+        raise ValueError(f"Can't understand time {value!r}; use e.g. 'today', '2d', or 2026-12-01") from e
+    if dt.tzinfo is None:
+        dt = dt.astimezone()
+    if end and len(value.strip()) == 10:
+        dt += timedelta(days=1)
+    return dt
 
 
 def onenote_running() -> bool:

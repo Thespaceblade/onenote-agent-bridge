@@ -11,5 +11,9 @@ async def main():
             tools = await s.list_tools()
             print("tools:", [t.name for t in tools.tools])
             res = await s.call_tool("recent_pages", {"limit": 2})
-            print(res.content[0].text[:400])
+            print(res.content[0].text[:300])
+            res = await s.call_tool("view_page", {"page": "Simplex"})
+            kinds = [c.type for c in res.content]
+            print("view_page:", kinds, res.content[0].text[:160])
+            assert "image" in kinds
 asyncio.run(main())
