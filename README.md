@@ -35,7 +35,17 @@ Handwriting recognition turns math into fragments like "min2x; st". To check han
 - Those values are split into equal-length channels (X, Y, pressure), each one an absolute start value followed by deltas.
 - X and Y are **absolute page coordinates in HIMETRIC** (1/100 mm).
 
-The bridge finds the newest cache blob that contains the page's GUID (the same GUID the search index uses), decodes every stroke and draws it to PNG with Pillow. It runs entirely on-device and updates within seconds of OneNote syncing the page. This format was reverse-engineered on 2026-12-05 (OneNote for Mac 16.x) and checked visually against real pages.
+The bridge finds the newest cache blob that contains the page's GUID. Blobs are searched with `mmap`, so they aren't loaded into memory, and results are memoized per file (the same GUID the search index uses), decodes every stroke and draws it to PNG with Pillow. It runs entirely on-device and updates within seconds of OneNote syncing the page. This format was reverse-engineered on 2026-12-05 (OneNote for Mac 16.x) and checked visually against real pages.
+
+Long pages are split into images of at most 1,400 px. Only the stretches of the page that have ink are drawn: empty space between them is collapsed and marked with a dashed line. Wide pages are scaled to 2,000 px. `view_page` returns the first 6 parts, and `part=N` gets the rest.
+
+### Performance
+
+Measured on 2026-12-05 across 208 real pages (174 with ink):
+- `view_page` takes a median of **0.16 s**, p90 0.3 s, and about 2 s for the largest page (8,300 strokes, 420,000 points). The first call after a cold boot can take a few seconds.
+- Peak memory is **about 165 MB**, even when rendering every page in one process.
+- Text tools (`search`, `skim`, `read_page`) take under 0.1 s.
+- Loading the index takes about 0.1 s and 30 MB.
 
 ### Finding unlabeled work
 

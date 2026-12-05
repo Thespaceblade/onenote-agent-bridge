@@ -99,24 +99,20 @@ def view_page(page: str, notebook: str | None = None, part: int | None = None) -
     from .cache_ink import render_page_ink
 
     p = _index.get_page(page, notebook)
-    r = render_page_ink(p.id, p.title)
+    r = render_page_ink(p.id, p.title, [part] if part else None)
     if r is None:
         return [f"No handwriting found in OneNote's local cache for {p.notebook} › {p.section} › "
                 f"{p.title}. The page may have no ink, or OneNote for Mac hasn't opened/synced it "
                 "yet (open the notebook in OneNote for Mac)."]
-    chosen = list(enumerate(r.tiles, 1))
-    if part:
-        chosen = [(i, t) for i, t in chosen if i == part] or chosen[:1]
     when = datetime.fromtimestamp(r.source_modified).strftime("%Y-%m-%d %H:%M:%S")
-    out: list = [f"{p.notebook} › {p.section} › {p.title}: {r.strokes} pen strokes, "
-                 f"{len(r.tiles)} part(s), cache updated {when}. Ink only (typed text and pasted "
-                 "images are in read_page)."]
-    for i, t in chosen[:6]:
-        if len(r.tiles) > 1:
-            out.append(f"part {i}/{len(r.tiles)}")
-        out.append(Image(data=t, format="png"))
-    if len(chosen) > 6:
-        out.append(f"(page has {len(r.tiles)} parts; call again with part=7.. for the rest)")
+    shown = ", ".join(str(i) for i, _ in r.tiles)
+    out: list = [f"{p.notebook} › {p.section} › {p.title}: {r.strokes} pen strokes in {r.parts} "
+                 f"part(s) (stretches of the page with ink, top to bottom; showing {shown}). "
+                 f"Cache updated {when}. Ink only — typed text and pasted images are in read_page."]
+    for i, png in r.tiles:
+        out.append(Image(data=png, format="png"))
+    if r.parts > len(r.tiles) and not part:
+        out.append(f"More below: call view_page again with part={len(r.tiles) + 1}..{r.parts}.")
     return out
 
 
@@ -127,6 +123,11 @@ def index_status() -> str:
 
 
 def main() -> None:
+    import threading
+
+    from .cache_ink import warm_up
+
+    threading.Thread(target=warm_up, daemon=True).start()
     mcp.run()
 
 
