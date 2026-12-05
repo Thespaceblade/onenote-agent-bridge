@@ -452,6 +452,8 @@ class OneNoteIndex:
             else:
                 if all(t in p.title.lower() for t in terms):
                     score += 5
+                if len(terms) > 1 and " ".join(terms) in re.sub(r"\W+", " ", hay):
+                    score += 3  # exact phrase
                 low = hay
                 idx = min((low.find(m) for m in matched if m in low), default=0)
                 start = max(0, idx - 80)

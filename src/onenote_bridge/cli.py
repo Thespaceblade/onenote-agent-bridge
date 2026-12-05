@@ -92,12 +92,12 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "view":
             from .cache_ink import render_page_ink
             pg = idx.get_page(a.page, a.notebook)
-            r = render_page_ink(pg.id, pg.title)
+            r = render_page_ink(pg.id, pg.title, max_parts=10_000)
             if r is None:
                 raise LookupError(f"No handwriting in the local cache for {pg.title!r}.")
             out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
             paths = []
-            for i, t in enumerate(r.tiles, 1):
+            for i, t in r.tiles:
                 (out / f"page-{i}.png").write_bytes(t); paths.append(str(out / f"page-{i}.png"))
             _dump({"page": pg.title, "strokes": r.strokes, "size_px": r.size_px, "written": paths})
         elif a.cmd == "status":
