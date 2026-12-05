@@ -1,0 +1,18 @@
+[project]
+name = "onenote-agent-bridge"
+version = "0.1.0"
+description = "Read-only MCP server + CLI that lets AI agents read OneNote for Mac notebooks (typed text and handwriting) from OneNote's local index."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["mcp>=1.2,<2"]
+
+[project.scripts]
+onenote = "onenote_bridge.cli:main"
+onenote-mcp = "onenote_bridge.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/onenote_bridge"]
