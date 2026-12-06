@@ -1,6 +1,6 @@
 # OneNote Agent Bridge
 
-Let AI agents (Claude Code, Claude Desktop, Codex, Cursor and others) **read your OneNote notebooks on a Mac**, including **handwritten notes and math**, and **add new pages and sections**. There are no screenshots, no computer use and no cloud sign-in, so it works with school and work accounts that block third-party apps.
+Let AI agents (Claude Code, Claude Desktop, Codex, Cursor and others) **read your OneNote notebooks on a Mac**, including **handwritten notes and math**, **add new pages and sections**, and **add text and images to the end of existing pages**. There are no screenshots, no computer use and no cloud sign-in, so it works with school and work accounts that block third-party apps.
 
 It's **local**. Reading uses two things OneNote for Mac already keeps on disk: its search index (for text) and its page cache (for the actual pen strokes and pasted images). Writing drives the OneNote for Mac app itself through macOS Accessibility, so new pages save and sync exactly like ones you make by hand. It never writes to OneNote's files and never sends your notes anywhere. Your notes only leave the Mac when an agent you're using reads a page into its own conversation.
 
@@ -73,6 +73,19 @@ Guard rails (some learned the hard way while building this):
 - Before every keystroke it checks that OneNote is still in front and still showing the new page. If another app took focus, it brings OneNote back and retries a few times, and otherwise stops without typing.
 - If OneNote shows an error (such as "couldn't paste"), the dialog is read, dismissed and reported.
 
+### Adding to an existing page (`append_to_page`)
+
+Text (Markdown) and images (file paths or base64, each with an optional bold caption) go **at the end of the page, below everything already there**, so handwriting and other content aren't touched:
+
+1. Find the page by its id or **exact** title. Writes never use fuzzy matching; a near-miss once picked the wrong page during testing.
+2. Open it with an `onenote:` link and check through Accessibility that it's the page shown.
+3. Switch the Draw tab to **Text Mode**, so a click can't leave an ink dot. The tool you had (Pen, Highlighter…) is restored afterwards.
+4. Scroll the page to the bottom and click in the blank margin OneNote always keeps below the last item, which starts a new, separate block there. This needs a real mouse click: System Events' `click at` doesn't reach OneNote's page canvas. The pointer is put back, and the click only happens if the topmost window at that point is OneNote's (otherwise it brings OneNote forward and retries, or stops).
+5. Paste the text, then each caption and image. Images are pasted as PNG with a DPI setting that caps the displayed width (default 720 pt) while keeping every pixel. Each image is confirmed by watching for OneNote's new image file.
+6. Once OneNote re-indexes the page, compare its existing typed text with what it was before and report whether anything changed.
+
+New pastes live in `cache/tmp` until OneNote uploads them. The cache readers look there too, so `view_images` and `view_page` show fresh content right away.
+
 While a write runs, OneNote is in front for a few seconds. **Don't type during that time**, or your keystrokes can end up in the new page's title (the title check catches this and retypes it once). The app running the agent (Claude, Terminal, Codex…) needs **Accessibility** permission in System Settings › Privacy & Security › Accessibility. Set `ONENOTE_BRIDGE_READ_ONLY=1` in the server's environment to hide the write tools.
 
 ### Finding unlabeled work
@@ -94,7 +107,7 @@ Measured on 2026-12-05: while you write (on this Mac or on another device such a
 - `view_page` needs the page to be in OneNote for Mac's cache, which means a notebook that's open in OneNote for Mac and has synced.
 - There's no table structure: tables pasted as images come through as an OCR list.
 - Page order within a section isn't stored in the index, so pages are listed newest-edit first.
-- Writing only adds new pages (at the end of a section) and new sections (next to the first section). It can't edit existing pages, add subpages or insert images. New sections show up for `create_page` once OneNote has indexed them, usually within a minute.
+- Writing only adds: new pages (at the end of a section), new sections (next to the first section), and text/images at the end of an existing page. It can't edit or delete existing content, insert in the middle of a page (e.g. after a heading), or add subpages. New sections show up for `create_page` once OneNote has indexed them, usually within a minute.
 - Microsoft could change these undocumented formats, or the app's menus and layout, in a future OneNote update.
 
 ## Install
@@ -154,6 +167,7 @@ args = ["run", "--directory", "/Users/YOU/Personal Code Projects/onenote-agent-b
 | `search(query, notebook?, since?, fuzzy?)` | `onenote search "cell membrane"` | titles, typed text, handwriting, image OCR (typo-tolerant) |
 | `open_page(page, notebook?)` | `onenote open "Lecture 5"` | show the page in the OneNote app |
 | `create_page(notebook, section, title, body?, body_format?)` | `onenote new-page "Biology" "Unit 2" "Summary" -b "- point"` | **add a new page** (Markdown or plain text body; `--body-file`, `-b -` for stdin) |
+| `append_to_page(page, notebook?, section?, markdown?, images?, captions?)` | `onenote append "Final Exam Practice" -n "Stor 415" -i p1.png -c "Problem 1"` | **add text/images at the end of an existing page** |
 | `create_section(notebook, name)` | `onenote new-section "Biology" "Unit 3"` | **add a new section** |
 | `index_status` | `onenote status` | whether OneNote is running, and index age per notebook |
 

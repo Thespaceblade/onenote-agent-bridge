@@ -46,7 +46,7 @@ def _sig(p: Path) -> tuple[int, int] | None:
 
 def _image_hashes(cache_dir: Path) -> dict[bytes, Path]:
     out: dict[bytes, Path] = {}
-    for f in cache_dir.glob("*.bin"):
+    for f in cache_ink.cache_files(cache_dir):
         sig = _sig(f)
         if sig is None:
             continue
@@ -65,7 +65,7 @@ def _image_hashes(cache_dir: Path) -> dict[bytes, Path]:
             _hashes[f] = cached
         if cached[1]:
             out[cached[1]] = f
-    for gone in [p for p in _hashes if p.parent == cache_dir and not p.exists()]:
+    for gone in [p for p in _hashes if p.parent in (cache_dir, cache_dir / "tmp") and not p.exists()]:
         del _hashes[gone]
     return out
 

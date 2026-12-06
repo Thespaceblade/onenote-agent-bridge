@@ -171,6 +171,12 @@ def ensure_running() -> None:
             except AppControlError:
                 pass
         raise AppControlError("Couldn't start OneNote for Mac.")
+    if _osascript('tell application "System Events" to return count of windows of process "Microsoft OneNote"') == "0":
+        subprocess.run(["open", "-a", APP], check=False)  # running with its window closed: reopen it
+        for _ in range(20):
+            time.sleep(0.5)
+            if _osascript('tell application "System Events" to return count of windows of process "Microsoft OneNote"') != "0":
+                return
 
 
 def state() -> AppState:
@@ -342,9 +348,13 @@ class _Clipboard:
         return self
 
     def put(self, text: str, html_text: str | None = None) -> None:
-        items = [{"public.utf8-plain-text": base64.b64encode(text.encode()).decode()}]
+        items = {"public.utf8-plain-text": text.encode()}
         if html_text:
-            items[0]["public.html"] = base64.b64encode(html_text.encode()).decode()
+            items["public.html"] = html_text.encode()
+        self.put_data(items)
+
+    def put_data(self, types: dict[str, bytes]) -> None:
+        items = [{t: base64.b64encode(v).decode() for t, v in types.items()}]
         fd, p = tempfile.mkstemp(prefix="onenote-put-", suffix=".json")
         try:
             with os.fdopen(fd, "w") as f:
@@ -747,3 +757,291 @@ def create_section(idx: OneNoteIndex, notebook: str, name: str) -> dict:
         raise AppControlError(f"Created a section but couldn't name it ({renamed}); it is called "
                               f"{default!r}. Rename it in OneNote.")
     return {"created": f"{nb.title} › {name}", "sections": [t for t, _ in st.sections]}
+
+
+# ---------------------------------------------------------------- appending to an existing page
+#
+# Add-only, at the very end of the page: scroll the page to the bottom and click in the blank
+# margin OneNote always keeps below the last item (a few hundred points), which starts a new,
+# separate block there. Nothing above it is touched. A real mouse click is needed (System Events'
+# "click at" doesn't reach OneNote's page canvas); the pointer is put back afterwards. Before
+# clicking, the Draw tab is switched to Text Mode so the click can't leave an ink dot, and the
+# previous tool is restored. Afterwards the page's existing typed text is compared with what it
+# was before, through OneNote's index.
+
+_REAL_CLICK = r'''
+ObjC.import("CoreGraphics");
+ObjC.import("Foundation");
+function run(argv) {
+	const x = parseFloat(argv[0]), y = parseFloat(argv[1]);
+	// Only click if the topmost window under the point is OneNote's (never another app's).
+	const ref = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements, 0);
+	const list = ObjC.deepUnwrap(ObjC.castRefToObject(ref));
+	let owner = "none";
+	for (const w of list) {
+		const b = w.kCGWindowBounds;
+		if (x >= b.X && x < b.X + b.Width && y >= b.Y && y < b.Y + b.Height) { owner = w.kCGWindowOwnerName; break; }
+	}
+	if (owner !== "Microsoft OneNote") return "blocked:" + owner;
+	const back = $.CGEventGetLocation($.CGEventCreate(null));
+	const p = $.CGPointMake(x, y);
+	for (const t of [$.kCGEventLeftMouseDown, $.kCGEventLeftMouseUp]) {
+		$.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, t, p, $.kCGMouseButtonLeft));
+		delay(0.05);
+	}
+	delay(0.1);
+	$.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, back, $.kCGMouseButtonLeft));
+	return "ok";
+}
+'''
+
+
+def _click_in_onenote(x: str, y: str) -> None:
+    for _ in range(4):
+        r = _osascript(_REAL_CLICK, x, y, lang="JavaScript")
+        if r == "ok":
+            return
+        _osascript(_ACTIVATE, APP)
+        time.sleep(0.5)
+    raise AppControlError(f"Another window ({r.split(':', 1)[-1]}) stayed on top of OneNote's page; "
+                          "nothing was clicked or written.")
+
+
+_BOTTOM_SPOT = r'''
+on run argv
+	tell application "System Events" to tell process "Microsoft OneNote"
+		if frontmost is false then error "OneNote is no longer in front; stopped."
+		set w to my mainWin()
+		set sa to scroll area 1 of splitter group 1 of group 1 of splitter group 1 of w
+		try
+			set value of (first scroll bar of sa whose orientation is "AXHorizontalOrientation") to 0.0
+		end try
+		try
+			set value of (first scroll bar of sa whose orientation is "AXVerticalOrientation") to 1.0
+		end try
+		delay 0.6
+		set {sx, sy} to position of sa
+		set {sw, sh} to size of sa
+		return ((sx + 60) as integer as text) & "," & ((sy + sh - 60) as integer as text)
+	end tell
+end run
+'''
+
+_TEXT_MODE = r'''
+on run argv
+	tell application "System Events" to tell process "Microsoft OneNote"
+		set w to my mainWin()
+		set tg to tab group 1 of w
+		set prevTab to ""
+		repeat with b in (radio buttons of tg)
+			if value of b is 1 then set prevTab to title of b
+		end repeat
+		click radio button "Draw" of tg
+		delay 0.5
+		set cmds to scroll area 1 of tg
+		set want to item 1 of argv
+		set prevTool to ""
+		repeat with g in (UI elements of cmds)
+			repeat with e in (UI elements of g)
+				try
+					if role of e is "AXCheckBox" and value of e is 1 then set prevTool to title of e
+				end try
+			end repeat
+		end repeat
+		if want is "" then set want to "Text Mode"
+		if prevTool is not want then
+			repeat with g in (UI elements of cmds)
+				repeat with e in (UI elements of g)
+					try
+						if role of e is "AXCheckBox" and title of e is want then click e
+					end try
+				end repeat
+			end repeat
+		end if
+		if prevTab is not "" and prevTab is not "Draw" then click radio button prevTab of tg
+		return prevTool
+	end tell
+end run
+'''
+
+
+def _load_image(src: str, max_width_pt: float) -> tuple[bytes, tuple[int, int]]:
+    """A local path, a data: URI or raw base64 -> PNG bytes whose DPI makes OneNote show it at
+    most max_width_pt wide (all pixels are kept, so it stays sharp when zoomed)."""
+    import io
+
+    from PIL import Image
+
+    src = src.strip()
+    p = Path(os.path.expanduser(src)) if len(src) < 1024 else None
+    if p is not None and p.is_file():
+        raw = p.read_bytes()
+    else:
+        b64 = src.split(",", 1)[1] if src.startswith("data:") else src
+        try:
+            raw = base64.b64decode(b64, validate=False)
+        except ValueError as e:
+            raise ValueError(f"Not a file path or base64 image: {src[:60]!r}") from e
+    try:
+        im = Image.open(io.BytesIO(raw))
+        im.load()
+    except Exception as e:
+        raise ValueError(f"Couldn't read the image {src[:60]!r}: {e}") from e
+    if max(im.size) > 6000:
+        im.thumbnail((6000, 6000))
+    if im.mode not in ("RGB", "RGBA", "L", "LA"):
+        im = im.convert("RGBA" if "A" in im.getbands() or "transparency" in im.info else "RGB")
+    dpi = max(72.0, im.size[0] / max_width_pt * 72.0)
+    out = io.BytesIO()
+    im.save(out, "PNG", dpi=(dpi, dpi), optimize=True)
+    return out.getvalue(), im.size
+
+
+def _new_image_blobs(since: float, cache_dir: Path = CACHE_DIR) -> list[Path]:
+    """Images OneNote has written since `since` (new pastes sit in cache/tmp until uploaded)."""
+    out = []
+    for d in (cache_dir, cache_dir / "tmp"):
+        for f in d.glob("*.bin"):
+            try:
+                if f.stat().st_mtime >= since:
+                    with open(f, "rb") as fh:
+                        if fh.read(4).startswith((b"\x89PNG", b"\xff\xd8\xff", b"GIF8")):
+                            out.append(f)
+            except OSError:
+                pass
+    return out
+
+
+def _typed_text(p: Page) -> Counter:
+    return Counter(e.raw for e in p.elements[1:] if e.kind == "text")  # [0] is the title
+
+
+def find_page_exact(idx: OneNoteIndex, page: str, notebook: str | None = None,
+                    section: str | None = None) -> Page:
+    """For writes: a page id, or an exact title (case/spacing-insensitive). Never a fuzzy guess."""
+    pages = idx.all_pages(notebook, section)
+    hits = [p for p in pages if p.id == page] or [p for p in pages if _norm(p.title) == _norm(page)]
+    if not hits:
+        raise KeyError(f"No page titled exactly {page!r}" + (f" in {notebook}" if notebook else "")
+                       + (f" › {section}" if section else "") + ". Writes need the exact title or "
+                       "the page id (from list_pages/search); a just-created page appears once "
+                       "OneNote has indexed it (under a minute).")
+    if len(hits) > 1:
+        where = "; ".join(f"{p.notebook} › {p.section} (id {p.id})" for p in hits[:6])
+        raise KeyError(f"Several pages are titled {page!r}: {where}. Pass the page id, or notebook "
+                       "and section.")
+    return hits[0]
+
+
+def append_to_page(idx: OneNoteIndex, page: str, notebook: str | None = None, markdown: str = "",
+                   images: list[str] | None = None, captions: list[str] | None = None,
+                   image_width: float = 720, verify_timeout: float = 90,
+                   section: str | None = None) -> dict:
+    """Add text and/or images at the end of an existing page, below everything already on it.
+    Order: `markdown` first, then each image with its caption (bold, on the line above)."""
+    images = list(images or [])
+    captions = list(captions or [])
+    if not markdown.strip() and not images:
+        raise ValueError("Nothing to add: give markdown and/or images.")
+    if len(captions) > len(images):
+        raise ValueError("More captions than images.")
+    captions += [""] * (len(images) - len(captions))
+    pngs = [_load_image(s, image_width) for s in images]  # fail early on a bad image
+
+    p = find_page_exact(idx, page, notebook, section)
+    nb = find_notebook(idx, p.notebook_id)
+    sec_guid = nb.section_guids.get(p.section_id, "")
+    if not sec_guid:
+        raise AppControlError(f"OneNote's index has no id for section {p.section!r} yet.")
+    before = _typed_text(p)
+    before_mod = p.modified
+    _dismiss_dialog()
+    ensure_running()
+    _open_link(_link(nb, p.section, sec_guid, p))
+    on_page = lambda s: (_norm(s.notebook) == _norm(nb.title) and _norm(s.section) == _norm(p.section)  # noqa: E731
+                         and (_norm(s.page) == _norm(p.title)
+                              or (not p.title and (s.page or "") in ("", "Untitled Page"))))
+    _wait(on_page, what=f"{nb.title} › {p.section} › {p.title} to open")
+
+    started = time.time()
+    added_images = 0
+    with _Focus(), _Clipboard() as clip:
+        prev_tool = _ax(_TEXT_MODE, "Text Mode")
+        try:
+            _guard["check"] = on_page
+            if not on_page(state()):
+                raise AppControlError("OneNote moved away from the page; nothing was written.")
+            x, y = _ax(_BOTTOM_SPOT).split(",")
+            if not on_page(state()):
+                raise AppControlError("OneNote moved away from the page; nothing was written.")
+            _click_in_onenote(x, y)
+            time.sleep(0.4)
+            first = True
+
+            def paste(types: dict[str, bytes]) -> None:
+                clip.put_data(types)
+                time.sleep(0.15)
+                _typing("paste")
+                time.sleep(0.6)
+                msg = _dismiss_dialog()
+                if msg:
+                    raise AppControlError(f"OneNote refused the paste: {msg}")
+
+            def newline() -> None:
+                nonlocal first
+                if not first:
+                    _typing("return")
+                    time.sleep(0.2)
+                first = False
+
+            if markdown.strip():
+                newline()
+                paste({"public.utf8-plain-text": markdown.encode(),
+                       "public.html": markdown_to_html(markdown).encode()})
+            for (png, _size), cap in zip(pngs, captions):
+                if cap.strip():
+                    newline()
+                    paste({"public.utf8-plain-text": cap.encode(),
+                           "public.html": markdown_to_html(f"**{cap.strip()}**").encode()})
+                newline()
+                n0 = len(_new_image_blobs(started))
+                paste({"public.png": png})
+                for _ in range(20):
+                    if len(_new_image_blobs(started)) > n0:
+                        added_images += 1
+                        break
+                    time.sleep(0.25)
+        finally:
+            _guard.clear()
+            if prev_tool and prev_tool != "Text Mode":
+                try:
+                    _ax(_TEXT_MODE, prev_tool)
+                except AppControlError:
+                    pass
+
+    out: dict = {"appended_to": f"{nb.title} › {p.section} › {p.title}",
+                 "text": bool(markdown.strip()), "images": len(images)}
+    if images:
+        out["images_confirmed_saved"] = added_images
+    if verify_timeout:
+        end = time.monotonic() + verify_timeout
+        cap_words = [w.lower() for w in re.findall(r"[A-Za-z0-9]{4,}", markdown + " " + " ".join(captions))][:4]
+        now = None
+        while time.monotonic() < end:
+            time.sleep(4)
+            now = idx.get_page(p.id)
+            if now.modified == before_mod:
+                continue
+            text = " ".join(_typed_text(now).elements()).lower()
+            if all(w in text for w in cap_words):
+                break
+        if now is None or now.modified == before_mod:
+            out["verified"] = False
+            out["note"] = "OneNote hasn't re-indexed the page yet; check it in a minute."
+        else:
+            lost = before - _typed_text(now)
+            out["verified"] = not lost
+            if lost:
+                out["warning"] = ("Some text that was already on the page changed: "
+                                  + "; ".join(list(lost)[:5]) + ". Check the page (Edit › Undo in OneNote).")
+    return out

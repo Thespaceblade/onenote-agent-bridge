@@ -26,11 +26,14 @@ mcp = FastMCP(
         "photos, view_images returns the actual images (read_page only has their OCR text).\n"
         "If results look stale, call index_status: OneNote for Mac must be running for edits "
         "from other devices to appear.\n"
-        "Writing: create_page adds a new page (title + Markdown body) to a section and "
-        "create_section adds a section, by driving the OneNote for Mac app itself (it comes to the "
-        "front for a few seconds while it types; the clipboard is restored afterwards). They only "
-        "ever add; nothing here edits, moves or deletes existing pages. open_page shows a page in "
-        "OneNote. Only write when the user asked you to, and say where you wrote."
+        "Writing: create_page adds a new page (title + Markdown body) to a section, "
+        "create_section adds a section, and append_to_page adds Markdown text and/or images "
+        "(file paths or base64, each with an optional caption) at the END of an existing page, "
+        "below everything on it. They drive the OneNote for Mac app itself (it comes to the front "
+        "for a few seconds; the clipboard and the user's Draw tool are restored afterwards). They "
+        "only ever add: nothing here edits, moves or deletes existing content. Writes need a page "
+        "id or exact title (never fuzzy). open_page shows a page in OneNote. Only write when the "
+        "user asked you to, and say where you wrote."
     ),
 )
 _index = OneNoteIndex()
@@ -187,6 +190,23 @@ def create_section(notebook: str, name: str) -> str:
     from .app_control import create_section as _create
 
     return _j(_create(_index, notebook, name))
+
+
+@_write_tool
+def append_to_page(page: str, notebook: str | None = None, section: str | None = None,
+                   markdown: str = "", images: list[str] | None = None,
+                   captions: list[str] | None = None, image_width: float = 720) -> str:
+    """Add to the END of an existing page, below everything already on it (handwriting and
+    other content are never touched). `markdown`: text to add first (formatting kept).
+    `images`: local PNG/JPEG paths, data: URIs or base64, added in order; `captions`: optional
+    bold line above each image (same order). image_width: max display width in points (pixels
+    are kept). `page` must be a page id or the exact title (use notebook/section if titles
+    repeat). Several images in one call is fine, e.g. all problems of a practice exam.
+    Returns whether OneNote saved the images and whether the page's existing text is unchanged."""
+    from .app_control import append_to_page as _append
+
+    return _j(_append(_index, page, notebook, markdown, images, captions, image_width,
+                      section=section))
 
 
 @mcp.tool()

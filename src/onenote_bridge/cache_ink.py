@@ -172,10 +172,16 @@ def _kind(path: Path, sig: tuple[int, int]) -> str:
     return kind
 
 
+def cache_files(cache_dir: Path) -> list[Path]:
+    """Every cache blob. Content made on this Mac (new ink, pasted images) sits in cache/tmp
+    until OneNote has uploaded it, so look there too."""
+    return list(cache_dir.glob("*.bin")) + list((cache_dir / "tmp").glob("*.bin"))
+
+
 def _object_files(cache_dir: Path, kinds: tuple[str, ...] = ("ink",)) -> list[tuple[Path, tuple[int, int], float]]:
     """Cache blobs holding OneNote objects (not pasted images), newest first."""
     out = []
-    for f in cache_dir.glob("*.bin"):
+    for f in cache_files(cache_dir):
         try:
             st = f.stat()
         except OSError:
@@ -183,7 +189,7 @@ def _object_files(cache_dir: Path, kinds: tuple[str, ...] = ("ink",)) -> list[tu
         sig = (st.st_mtime_ns, st.st_size)
         if _kind(f, sig) in kinds:
             out.append((f, sig, st.st_mtime))
-    for gone in [p for p in _file_kind if p.parent == cache_dir and not p.exists()]:
+    for gone in [p for p in _file_kind if p.parent in (cache_dir, cache_dir / "tmp") and not p.exists()]:
         del _file_kind[gone]
     return sorted(out, key=lambda t: t[2], reverse=True)
 
