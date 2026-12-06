@@ -225,6 +225,8 @@ class NotebookDB:
     db_mtime: datetime
     pages: dict[str, Page]
     sections: dict[str, str]  # section id -> title
+    guid: str = ""  # notebook GUID (what OneNote's own links and cache use)
+    section_guids: dict[str, str] = field(default_factory=dict)  # section id -> section GUID
 
 
 class OneNoteIndex:
@@ -288,14 +290,16 @@ class OneNoteIndex:
         rows = con.execute(
             "SELECT rowid, Type, GOID, GUID, ParentGOID, LastModifiedTime, Title FROM Entities"
         ).fetchall()
-        nb_id, nb_title = path.stem, path.stem
+        nb_id, nb_title, nb_guid = path.stem, path.stem, ""
         sections: dict[str, str] = {}
+        section_guids: dict[str, str] = {}
         page_rows = []
         for rowid, typ, goid, guid, parent, mod, title in rows:
             if typ == TYPE_NOTEBOOK:
-                nb_id, nb_title = goid, (title or "").strip() or goid
+                nb_id, nb_title, nb_guid = goid, (title or "").strip() or goid, guid or ""
             elif typ == TYPE_SECTION:
                 sections[goid] = (title or "").strip() or "(untitled section)"
+                section_guids[goid] = guid or ""
             elif typ == TYPE_PAGE:
                 page_rows.append((rowid, guid or goid, parent, mod, title))
 
@@ -332,6 +336,8 @@ class OneNoteIndex:
             db_mtime=datetime.fromtimestamp(path.stat().st_mtime).astimezone(),
             pages=pages,
             sections=sections,
+            guid=nb_guid,
+            section_guids=section_guids,
         )
 
     def notebooks(self) -> list[NotebookDB]:

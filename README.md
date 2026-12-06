@@ -1,8 +1,8 @@
 # OneNote Agent Bridge
 
-Let AI agents (Claude Code, Claude Desktop, Codex, Cursor and others) **read your OneNote notebooks on a Mac**, including **handwritten notes and math**. There are no screenshots, no computer use and no cloud sign-in.
+Let AI agents (Claude Code, Claude Desktop, Codex, Cursor and others) **read your OneNote notebooks on a Mac**, including **handwritten notes and math**, and **add new pages and sections**. There are no screenshots, no computer use and no cloud sign-in, so it works with school and work accounts that block third-party apps.
 
-It's **read-only** and **local**: it reads two things OneNote for Mac already keeps on disk, its search index (for text) and its page cache (for the actual pen strokes). It never writes to OneNote's files or sends your notes anywhere. Your notes only leave the Mac when an agent you're using reads a page into its own conversation.
+It's **local**. Reading uses two things OneNote for Mac already keeps on disk: its search index (for text) and its page cache (for the actual pen strokes and pasted images). Writing drives the OneNote for Mac app itself through macOS Accessibility, so new pages save and sync exactly like ones you make by hand. It never writes to OneNote's files and never sends your notes anywhere. Your notes only leave the Mac when an agent you're using reads a page into its own conversation.
 
 ## How it works
 
@@ -55,6 +55,26 @@ Screenshots, slides, photos and PDF printouts pasted into a page are stored as o
 
 So the path is page, then image id, then hash, then image file. 64×64 attachment icons are skipped. Images are returned in page order, downscaled to 1,400 px and compressed (PNG for compact screenshots, otherwise JPEG), at about 20–160 KB each. `read_page` still has OneNote's OCR text of each image for searching.
 
+### Writing: pages and sections through the app (`create_page`, `create_section`)
+
+There's no write API that a locked-down organisation account allows, and OneNote for Mac has no AppleScript dictionary. It does have `onenote:` links that open a section by its GUID, and a complete Accessibility tree (the File menu, the section and page lists, and the notebook name in the window title). So a write goes like this:
+
+1. Open the target section with an `onenote:` link. The notebook's URL is read from OneNote's cache next to the notebook's GUID.
+2. Check through Accessibility that OneNote really shows that notebook and section.
+3. Bring OneNote to the front, choose **File › New Page**, and wait until the new, untitled page is selected.
+4. Click the new page's title spot, type the title, and check the page list shows exactly that title.
+5. Press Return and paste the body: Markdown is converted to HTML, so headings, lists, bold and code keep their formatting. Success is confirmed by OneNote's Edit menu changing to "Undo Paste".
+6. Put your clipboard back and return focus to the app you were in.
+
+Guard rails (some learned the hard way while building this):
+- It only ever types into a page or section name that the same call has just created.
+- It never uses select-all, Home/End or Shift-selection: in OneNote these can run past a title into the rest of a page.
+- It never edits, moves or deletes existing pages, and there are no tools for that.
+- Before every keystroke it checks that OneNote is still in front and still showing the new page. If another app took focus, it brings OneNote back and retries a few times, and otherwise stops without typing.
+- If OneNote shows an error (such as "couldn't paste"), the dialog is read, dismissed and reported.
+
+While a write runs, OneNote is in front for a few seconds. **Don't type during that time**, or your keystrokes can end up in the new page's title (the title check catches this and retypes it once). The app running the agent (Claude, Terminal, Codex…) needs **Accessibility** permission in System Settings › Privacy & Security › Accessibility. Set `ONENOTE_BRIDGE_READ_ONLY=1` in the server's environment to hide the write tools.
+
 ### Finding unlabeled work
 
 - **`skim`** previews many pages in one call: what each page starts with (often a pasted problem), its first handwriting, the number of handwritten words, images and attachments.
@@ -74,7 +94,8 @@ Measured on 2026-12-05: while you write (on this Mac or on another device such a
 - `view_page` needs the page to be in OneNote for Mac's cache, which means a notebook that's open in OneNote for Mac and has synced.
 - There's no table structure: tables pasted as images come through as an OCR list.
 - Page order within a section isn't stored in the index, so pages are listed newest-edit first.
-- Microsoft could change these undocumented formats in a future OneNote update.
+- Writing only adds new pages (at the end of a section) and new sections (next to the first section). It can't edit existing pages, add subpages or insert images. New sections show up for `create_page` once OneNote has indexed them, usually within a minute.
+- Microsoft could change these undocumented formats, or the app's menus and layout, in a future OneNote update.
 
 ## Install
 
@@ -131,6 +152,9 @@ args = ["run", "--directory", "/Users/YOU/Personal Code Projects/onenote-agent-b
 | `view_page(page, notebook?, part?)` | `onenote view "Lecture 5" -o out/` | **real handwriting rendered to PNG** |
 | `view_images(page, notebook?, start?, limit?)` | `onenote images "Lecture 5" -o out/` | **the actual images pasted on the page** |
 | `search(query, notebook?, since?, fuzzy?)` | `onenote search "cell membrane"` | titles, typed text, handwriting, image OCR (typo-tolerant) |
+| `open_page(page, notebook?)` | `onenote open "Lecture 5"` | show the page in the OneNote app |
+| `create_page(notebook, section, title, body?, body_format?)` | `onenote new-page "Biology" "Unit 2" "Summary" -b "- point"` | **add a new page** (Markdown or plain text body; `--body-file`, `-b -` for stdin) |
+| `create_section(notebook, name)` | `onenote new-section "Biology" "Unit 3"` | **add a new section** |
 | `index_status` | `onenote status` | whether OneNote is running, and index age per notebook |
 
 `page` can be the page id from any listing, or a title (matched exactly, then as a substring, then fuzzily; the most recently edited match wins). Add `--json` to CLI commands for machine-readable output.
@@ -138,7 +162,8 @@ args = ["run", "--directory", "/Users/YOU/Personal Code Projects/onenote-agent-b
 ## Privacy
 
 - Nothing is uploaded and there are no network calls. It doesn't use a Microsoft login or the Graph API.
-- It never writes to OneNote's container. Only temporary copies of the index are opened, and cache blobs are only read.
+- It never writes to OneNote's container. Only temporary copies of the index are opened, and cache blobs are only read. New pages and sections are made by the OneNote app itself, which syncs them to your account as usual.
+- During a write, the clipboard is saved to a private temporary file (mode 600) and restored afterwards; the file is then deleted.
 - `.gitignore` excludes `*.db` and `demo-output*` so note content can't be committed by accident.
 
 ## Development
