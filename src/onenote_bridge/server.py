@@ -1,8 +1,9 @@
-"""MCP server (stdio) exposing read-only OneNote tools."""
+"""MCP server (stdio) exposing OneNote tools: on-device reading, plus adding pages/sections via the app."""
 
 from __future__ import annotations
 
 import json
+import os
 
 from mcp.server.fastmcp import FastMCP, Image
 
@@ -24,7 +25,12 @@ mcp = FastMCP(
         "as images (rendered on-device from OneNote's cache). For pasted screenshots, slides and "
         "photos, view_images returns the actual images (read_page only has their OCR text).\n"
         "If results look stale, call index_status: OneNote for Mac must be running for edits "
-        "from other devices to appear. Nothing here can change notes."
+        "from other devices to appear.\n"
+        "Writing: create_page adds a new page (title + Markdown body) to a section and "
+        "create_section adds a section, by driving the OneNote for Mac app itself (it comes to the "
+        "front for a few seconds while it types; the clipboard is restored afterwards). They only "
+        "ever add; nothing here edits, moves or deletes existing pages. open_page shows a page in "
+        "OneNote. Only write when the user asked you to, and say where you wrote."
     ),
 )
 _index = OneNoteIndex()
@@ -143,6 +149,44 @@ def view_images(page: str, notebook: str | None = None, start: int = 1, limit: i
     if start - 1 + len(chosen) < len(imgs):
         out.append(f"More: call view_images again with start={start + len(chosen)}.")
     return out
+
+
+READ_ONLY = os.environ.get("ONENOTE_BRIDGE_READ_ONLY", "").lower() in ("1", "true", "yes")
+
+
+def _write_tool(fn):
+    return fn if READ_ONLY else mcp.tool()(fn)
+
+
+@mcp.tool()
+def open_page(page: str, notebook: str | None = None) -> str:
+    """Show a page in the OneNote for Mac app (e.g. so the user can look at it). Changes nothing."""
+    from .app_control import open_page as _open
+
+    return _j(_open(_index, page, notebook))
+
+
+@_write_tool
+def create_page(notebook: str, section: str, title: str, body: str = "",
+                body_format: str = "markdown") -> str:
+    """Add a NEW page at the end of a section, with a title and optional body. body_format
+    'markdown' (default: headings, bullets, numbered lists, **bold**, *italic*, `code`, links
+    keep their formatting) or 'text'. Notebook/section are names from list_notebooks (exact or
+    unique partial). Uses the OneNote app itself, so it syncs like any page the user makes;
+    OneNote comes to the front for a few seconds. Never changes existing pages."""
+    from .app_control import create_page as _create
+
+    return _j(_create(_index, notebook, section, title, body, body_format))
+
+
+@_write_tool
+def create_section(notebook: str, name: str) -> str:
+    """Add a new section to a notebook (OneNote also gives it one empty page). Then use
+    create_page to add pages to it; the new section is usable once OneNote has indexed it,
+    usually within a minute."""
+    from .app_control import create_section as _create
+
+    return _j(_create(_index, notebook, name))
 
 
 @mcp.tool()
