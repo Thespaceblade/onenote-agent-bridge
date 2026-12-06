@@ -938,6 +938,35 @@ def _typed_text(p: Page) -> Counter:
     return Counter(e.raw for e in p.elements[1:] if e.kind == "text")  # [0] is the title
 
 
+def _check_ink(out: dict, p: Page, ink_before, started: float, timeout: float) -> None:
+    """Every pen stroke that was on the page must still be there, point for point, once OneNote
+    has saved the page again (new strokes are fine)."""
+    from .cache_ink import stroke_signature
+
+    if not ink_before or not sum(ink_before[0].values()):
+        out["existing_ink_unchanged"] = True  # there was no ink to disturb
+        return
+    end = time.monotonic() + timeout
+    while True:
+        now = stroke_signature(p.id, p.title)
+        if now and now[1] >= started:
+            lost = ink_before[0] - now[0]
+            out["existing_ink_unchanged"] = not lost
+            if lost:
+                out["verified"] = False
+                out["warning"] = (out.get("warning", "") + f" {sum(lost.values())} existing pen "
+                                  "strokes changed or disappeared; check the page (Edit › Undo in "
+                                  "OneNote).").strip()
+            return
+        if time.monotonic() > end:
+            out["existing_ink_unchanged"] = None
+            out["verified"] = False
+            out["note"] = (out.get("note", "") + " OneNote hasn't re-saved the page's ink yet, so "
+                           "the ink check couldn't run; look at the page with view_page.").strip()
+            return
+        time.sleep(3)
+
+
 def find_page_exact(idx: OneNoteIndex, page: str, notebook: str | None = None,
                     section: str | None = None) -> Page:
     """For writes: a page id, or an exact title (case/spacing-insensitive). Never a fuzzy guess."""
@@ -977,6 +1006,9 @@ def append_to_page(idx: OneNoteIndex, page: str, notebook: str | None = None, ma
         raise AppControlError(f"OneNote's index has no id for section {p.section!r} yet.")
     before = _typed_text(p)
     before_mod = p.modified
+    from .cache_ink import stroke_signature
+
+    ink_before = stroke_signature(p.id, p.title)  # (Counter of strokes, blob mtime) or None
     skipped: list[str] = []
     if pngs and not allow_duplicates:
         import io
@@ -1092,4 +1124,5 @@ def append_to_page(idx: OneNoteIndex, page: str, notebook: str | None = None, ma
             if lost:
                 out["warning"] = ("Some text that was already on the page changed: "
                                   + "; ".join(list(lost)[:5]) + ". Check the page (Edit › Undo in OneNote).")
+    _check_ink(out, p, ink_before, started, verify_timeout or 30)
     return out

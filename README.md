@@ -83,7 +83,7 @@ Text (Markdown) and images (file paths or base64, each with an optional bold cap
 4. Scroll the page to the bottom and click in the blank margin OneNote always keeps below the last item, which starts a new, separate block there. This needs a real mouse click: System Events' `click at` doesn't reach OneNote's page canvas. The pointer is put back, and the click only happens if the topmost window at that point is OneNote's (otherwise it brings OneNote forward and retries, or stops).
 5. Paste the text, then each caption and image. Images are pasted as PNG with a DPI setting that caps the displayed width (default 720 pt) while keeping every pixel. Each image is confirmed by watching for OneNote's new image file.
 6. Images whose pixels already match an image on the page are skipped, unless `allow_duplicates` is set. This was added after a problem image got added a second time to a page where it had already been dragged in by hand.
-7. Once OneNote re-indexes the page, compare its existing typed text with what it was before and report whether anything changed.
+7. Once OneNote re-indexes the page, check that its existing typed text is unchanged. Once OneNote re-saves the page's ink, check that every pen stroke that was there is still there, point for point. Report both.
 
 New pastes live in `cache/tmp` until OneNote uploads them. The cache readers look there too, so `view_images` and `view_page` show fresh content right away.
 
@@ -99,6 +99,8 @@ While a write runs, OneNote is in front for a few seconds. **Don't type during t
 ### Freshness
 
 Measured on 2026-12-05: while you write (on this Mac or on another device such as an iPad), an edit reaches the index **about 15–20 seconds** after it syncs, **as long as OneNote for Mac is running**. It can sit hidden in the background. If OneNote isn't running, agents see the notes as they were the last time it was open. The `index_status` tool tells agents which case they're in.
+
+Handwriting is the exception: OneNote's index can take many minutes to recognise new ink, or never does. Ink you write on this Mac reaches OneNote's cache (`cache/tmp`, until it uploads) within about a minute. So `view_page` reads the cache directly, and `recent_pages` and `skim` also look at the cache. A page with fresh ink counts as handwritten, is dated by when its ink was saved, and is flagged `handwriting_not_yet_recognised`. `read_page` adds a note when the cache has strokes the index hasn't recognised yet.
 
 ### Limits
 

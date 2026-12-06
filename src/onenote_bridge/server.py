@@ -24,6 +24,9 @@ mcp = FastMCP(
         "handwritten work (math, proofs, diagrams), call view_page to see the real pen strokes "
         "as images (rendered on-device from OneNote's cache). For pasted screenshots, slides and "
         "photos, view_images returns the actual images (read_page only has their OCR text).\n"
+        "New handwriting reaches the text index late: if read_page says the cache has "
+        "unrecognised pen strokes, or a listing shows handwriting_not_yet_recognised, call "
+        "view_page; never conclude a page has no work from read_page alone.\n"
         "If results look stale, call index_status: OneNote for Mac must be running for edits "
         "from other devices to appear.\n"
         "Writing: create_page adds a new page (title + Markdown body) to a section, "
@@ -87,7 +90,16 @@ def read_page(page: str, notebook: str | None = None, format: str = "markdown") 
     """Read one page. `page` is a page id from any listing, or a title (fuzzy; newest match wins).
     format: 'markdown' (default) or 'text'."""
     p = _index.get_page(page, notebook)
-    return p.to_markdown() if format == "markdown" else f"{p.title}\n\n{p.to_text()}"
+    out = p.to_markdown() if format == "markdown" else f"{p.title}\n\n{p.to_text()}"
+    if not p.has_ink():
+        from .cache_ink import stroke_signature
+
+        sig = stroke_signature(p.id, p.title)
+        if sig and sum(sig[0].values()):
+            out += (f"\n\n> Note: OneNote's cache has {sum(sig[0].values())} pen strokes on this "
+                    "page that its text index hasn't recognised yet, so the handwriting isn't in "
+                    "the text above. Call view_page to see it.")
+    return out
 
 
 @mcp.tool()
