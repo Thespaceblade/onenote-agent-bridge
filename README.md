@@ -106,7 +106,9 @@ Handwriting is the exception: OneNote's index can take many minutes to recognise
 
 - Only notebooks that are **open in OneNote for Mac** are available. To make one visible to agents, open it (File › Open).
 - In *text* form, handwriting is words only: math, diagrams and layout are lost. Use `view_page` to see the real strokes.
-- `view_page` draws **ink only**, in black. Typed text and pasted images aren't drawn on it; `read_page` has those. Pen colors and highlighters aren't reproduced. Strokes you erased could still appear if the cache hasn't been compacted yet.
+- `view_page` draws **ink only**, in black. Typed text and pasted images aren't drawn on it; `read_page` has those. Pen colors and highlighters aren't reproduced.
+- **Erased strokes can still appear.** OneNote's cached copy of a page keeps old strokes until OneNote compacts the file, and `view_page` draws every stroke in it. Seen 2026-12-05: an erased line drawn under the text written over it.
+- Work written on another device (iPad, phone) shows up only after OneNote for Mac syncs that notebook. `view_page` asks OneNote to sync first (`sync=false` skips this).
 - `view_page` needs the page to be in OneNote for Mac's cache, which means a notebook that's open in OneNote for Mac and has synced.
 - There's no table structure: tables pasted as images come through as an OCR list.
 - Page order within a section isn't stored in the index, so pages are listed newest-edit first.
