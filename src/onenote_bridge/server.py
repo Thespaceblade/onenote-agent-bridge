@@ -21,7 +21,8 @@ mcp = FastMCP(
         "and recognised handwriting, split into numbered blocks that pair each prompt with the "
         "handwriting under it. Recognised handwriting loses math and layout, so to CHECK "
         "handwritten work (math, proofs, diagrams), call view_page to see the real pen strokes "
-        "as images (rendered on-device from OneNote's cache).\n"
+        "as images (rendered on-device from OneNote's cache). For pasted screenshots, slides and "
+        "photos, view_images returns the actual images (read_page only has their OCR text).\n"
         "If results look stale, call index_status: OneNote for Mac must be running for edits "
         "from other devices to appear. Nothing here can change notes."
     ),
@@ -117,6 +118,34 @@ def view_page(page: str, notebook: str | None = None, part: int | None = None) -
 
 
 @mcp.tool()
+def view_images(page: str, notebook: str | None = None, start: int = 1, limit: int = 6) -> list:
+    """See the images pasted into a page (screenshots, slides, photos, problem statements) as the
+    actual images, read on-device from OneNote's cache. read_page only has their OCR text; use
+    this when a diagram, graph, table or equation in a pasted image matters. Images come in page
+    order; use start/limit to page through pages with many images."""
+    from .cache_images import encode_for_agent, page_images
+
+    p = _index.get_page(page, notebook)
+    imgs = page_images(p.id, p.title)
+    if imgs is None:
+        return [f"{p.notebook} › {p.section} › {p.title} isn't in OneNote's local cache yet "
+                "(open the notebook in OneNote for Mac)."]
+    if not imgs:
+        return [f"No pasted images found on {p.notebook} › {p.section} › {p.title}."]
+    start = max(1, start)
+    chosen = imgs[start - 1 : start - 1 + max(1, min(limit, 10))]
+    out: list = [f"{p.notebook} › {p.section} › {p.title}: {len(imgs)} pasted image(s); "
+                 f"showing {start}–{start + len(chosen) - 1}."]
+    for k, im in enumerate(chosen, start):
+        data, fmt = encode_for_agent(im)
+        out.append(f"image {k}/{len(imgs)} ({im.width}×{im.height})")
+        out.append(Image(data=data, format=fmt))
+    if start - 1 + len(chosen) < len(imgs):
+        out.append(f"More: call view_images again with start={start + len(chosen)}.")
+    return out
+
+
+@mcp.tool()
 def index_status() -> str:
     """How fresh the data is: whether OneNote is running and index age per notebook."""
     return _j(_index.status())
@@ -125,9 +154,13 @@ def index_status() -> str:
 def main() -> None:
     import threading
 
-    from .cache_ink import warm_up
+    from . import cache_images, cache_ink
 
-    threading.Thread(target=warm_up, daemon=True).start()
+    def warm():
+        cache_ink.warm_up()
+        cache_images.warm_up()
+
+    threading.Thread(target=warm, daemon=True).start()
     mcp.run()
 
 

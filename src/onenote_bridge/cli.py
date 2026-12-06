@@ -57,6 +57,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("view", help="render a page's real handwriting to PNG files (on-device)")
     p.add_argument("page"); p.add_argument("-n", "--notebook")
     p.add_argument("-o", "--out", default=".", help="folder to write page-N.png into")
+    p = sub.add_parser("images", help="save the images pasted into a page (on-device)")
+    p.add_argument("page"); p.add_argument("-n", "--notebook")
+    p.add_argument("-o", "--out", default=".", help="folder to write image-N files into")
     sub.add_parser("status", help="freshness of the local index")
     sub.add_parser("serve", help="run the MCP server on stdio")
 
@@ -100,6 +103,19 @@ def main(argv: list[str] | None = None) -> int:
             for i, t in r.tiles:
                 (out / f"page-{i}.png").write_bytes(t); paths.append(str(out / f"page-{i}.png"))
             _dump({"page": pg.title, "strokes": r.strokes, "size_px": r.size_px, "written": paths})
+        elif a.cmd == "images":
+            from .cache_images import page_images
+            pg = idx.get_page(a.page, a.notebook)
+            imgs = page_images(pg.id, pg.title)
+            if imgs is None:
+                raise LookupError(f"{pg.title!r} isn't in OneNote's local cache yet.")
+            out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
+            paths = []
+            for i, im in enumerate(imgs, 1):
+                ext = {b"\x89PNG": "png", b"GIF8": "gif"}.get(im.path.read_bytes()[:4], "jpg")
+                dst = out / f"image-{i}.{ext}"
+                dst.write_bytes(im.path.read_bytes()); paths.append(str(dst))
+            _dump({"page": pg.title, "images": len(imgs), "written": paths})
         elif a.cmd == "status":
             _dump(idx.status())
     except (KeyError, FileNotFoundError, ValueError, LookupError, PermissionError, RuntimeError) as e:

@@ -180,7 +180,8 @@ class Page:
             parts.append(f"*{self.notebook} › {self.section} · last edited {mod} · id {self.id}*")
             notes = []
             if any(e.kind == "image" for e in self.elements):
-                notes.append("`[image text]` = OneNote's OCR of a pasted image/screenshot (often the problem statement).")
+                notes.append("`[image text]` = OneNote's OCR of a pasted image/screenshot (often the problem "
+                             "statement); call view_images to see the actual images.")
             if self.has_ink():
                 notes.append(
                     "`[handwriting]` = OneNote's handwriting recognition, best guess per word. Math, "
