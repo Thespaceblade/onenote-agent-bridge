@@ -172,10 +172,16 @@ def _kind(path: Path, sig: tuple[int, int]) -> str:
     return kind
 
 
+def cache_files(cache_dir: Path) -> list[Path]:
+    """Every cache blob. Content made on this Mac (new ink, pasted images) sits in cache/tmp
+    until OneNote has uploaded it, so look there too."""
+    return list(cache_dir.glob("*.bin")) + list((cache_dir / "tmp").glob("*.bin"))
+
+
 def _object_files(cache_dir: Path, kinds: tuple[str, ...] = ("ink",)) -> list[tuple[Path, tuple[int, int], float]]:
     """Cache blobs holding OneNote objects (not pasted images), newest first."""
     out = []
-    for f in cache_dir.glob("*.bin"):
+    for f in cache_files(cache_dir):
         try:
             st = f.stat()
         except OSError:
@@ -183,9 +189,49 @@ def _object_files(cache_dir: Path, kinds: tuple[str, ...] = ("ink",)) -> list[tu
         sig = (st.st_mtime_ns, st.st_size)
         if _kind(f, sig) in kinds:
             out.append((f, sig, st.st_mtime))
-    for gone in [p for p in _file_kind if p.parent == cache_dir and not p.exists()]:
+    for gone in [p for p in _file_kind if p.parent in (cache_dir, cache_dir / "tmp") and not p.exists()]:
         del _file_kind[gone]
     return sorted(out, key=lambda t: t[2], reverse=True)
+
+
+def pages_with_fresh_ink(pages: list, since_ts: float, cache_dir: Path = CACHE_DIR) -> dict[str, float]:
+    """{page id: cache mtime} for pages whose ink is in a cache blob written since `since_ts`.
+    OneNote's text index recognises handwriting minutes late (or not at all), but ink drawn on
+    this Mac lands in cache/tmp within about a minute, so this is how fresh handwriting is found."""
+    with _lock:
+        files = [(f, mt) for f, _sig, mt in _object_files(cache_dir, ("ink",)) if mt >= since_ts]
+    if not files:
+        return {}
+    keys = []
+    for p in pages:
+        try:
+            keys.append((p, uuid.UUID(p.id.strip("{}")).bytes_le,
+                         p.title.strip().encode("utf-16-le") if p.title.strip() else None))
+        except ValueError:
+            pass
+    out: dict[str, float] = {}
+    for f, mt in files:
+        try:
+            with open(f, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+                for p, key, tkey in keys:
+                    if p.id in out:
+                        continue
+                    if mm.find(key) != -1 and (tkey is None or mm.find(tkey) != -1):
+                        out[p.id] = mt
+        except (OSError, ValueError):
+            continue
+    return out
+
+
+def stroke_signature(page_guid: str, title: str = "", cache_dir: Path = CACHE_DIR):
+    """Counter of the page's strokes (by their exact points) plus the blob's mtime, or None."""
+    from collections import Counter
+
+    found = find_page_blob(page_guid, title, cache_dir)
+    if not found:
+        return None
+    path, data = found
+    return Counter(s.tobytes() for s in strokes_in_blob(data)), path.stat().st_mtime
 
 
 def warm_up(cache_dir: Path = CACHE_DIR) -> None:

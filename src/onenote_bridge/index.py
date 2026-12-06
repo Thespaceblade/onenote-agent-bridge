@@ -90,6 +90,10 @@ class Page:
     section_id: str
     modified: datetime | None
     elements: list[Element] = field(default_factory=list)
+    ink_saved: datetime | None = None  # when OneNote last wrote this page's ink to its cache
+
+    def last_change(self) -> datetime | None:
+        return max((d for d in (self.modified, self.ink_saved) if d), default=None)
 
     def summary(self) -> dict:
         return {
@@ -97,7 +101,9 @@ class Page:
             "title": self.title or "(untitled)",
             "notebook": self.notebook,
             "section": self.section,
-            "modified": self.modified.isoformat(timespec="seconds") if self.modified else None,
+            "modified": self.last_change().isoformat(timespec="seconds") if self.last_change() else None,
+            **({"handwriting_not_yet_recognised": True}
+               if self.ink_saved and not self.has_ink() else {}),
         }
 
     def has_ink(self) -> bool:
@@ -406,10 +412,31 @@ class OneNoteIndex:
         since: str | None = None,
         handwritten_only: bool = False,
     ) -> list[Page]:
-        pages = [p for p in self.all_pages(notebook, since=since) if p.modified]
+        lo = parse_when(since)
+        every = self.all_pages(notebook)
+        self.mark_fresh_ink(every, lo)
+        pages = [p for p in every if p.last_change() and (lo is None or p.last_change() >= lo)]
         if handwritten_only:
-            pages = [p for p in pages if p.has_ink()]
+            pages = [p for p in pages if p.has_ink() or p.ink_saved]
         return sorted(pages, key=_mod_key, reverse=True)[:limit]
+
+    @staticmethod
+    def mark_fresh_ink(pages: list[Page], since: datetime | None = None) -> None:
+        """Note pages whose ink OneNote has saved to its cache more recently than the index
+        knows (handwriting recognition in the index lags by minutes, sometimes forever)."""
+        from .cache_ink import pages_with_fresh_ink
+
+        floor = (since or datetime.now(timezone.utc) - timedelta(days=2)).timestamp()
+        try:
+            fresh = pages_with_fresh_ink(pages, floor)
+        except Exception:
+            return
+        for p in pages:
+            mt = fresh.get(p.id)
+            if mt is not None:
+                when = datetime.fromtimestamp(mt).astimezone()
+                if not p.modified or when > p.modified:
+                    p.ink_saved = when
 
     def skim(
         self,
@@ -420,7 +447,12 @@ class OneNoteIndex:
         limit: int = 40,
     ) -> list[dict]:
         """Preview many pages at once (newest first): what each starts with, how much handwriting, etc."""
-        pages = sorted(self.all_pages(notebook, section, since, until), key=_mod_key, reverse=True)
+        lo, hi = parse_when(since), parse_when(until, end=True)
+        pages = self.all_pages(notebook, section)
+        self.mark_fresh_ink(pages, lo)
+        pages = [p for p in pages if (lo is None or (p.last_change() and p.last_change() >= lo))
+                 and (hi is None or (p.last_change() and p.last_change() < hi))]
+        pages.sort(key=_mod_key, reverse=True)
         return [p.preview() for p in pages[:limit]]
 
     def search(
@@ -502,7 +534,7 @@ class OneNoteIndex:
 
 
 def _mod_key(p: "Page") -> datetime:
-    return p.modified or datetime.min.replace(tzinfo=timezone.utc)
+    return p.last_change() or datetime.min.replace(tzinfo=timezone.utc)
 
 
 def parse_when(value: str | None, end: bool = False) -> datetime | None:

@@ -67,6 +67,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-b", "--body", default="", help="page body (Markdown); '-' reads stdin")
     p.add_argument("--body-file", help="read the body from a file")
     p.add_argument("--text", action="store_true", help="body is plain text, not Markdown")
+    p = sub.add_parser("append", help="add text/images at the end of an existing page (via the OneNote app)")
+    p.add_argument("page", help="page id or exact title"); p.add_argument("-n", "--notebook")
+    p.add_argument("-s", "--section")
+    p.add_argument("-b", "--body", default="", help="Markdown to add; '-' reads stdin")
+    p.add_argument("--body-file", help="read the Markdown from a file")
+    p.add_argument("-i", "--image", action="append", default=[], help="image file (repeatable, in order)")
+    p.add_argument("-c", "--caption", action="append", default=[], help="caption for each image, in order")
+    p.add_argument("--width", type=float, default=720, help="max image width in points")
     p = sub.add_parser("new-section", help="add a new section to a notebook (via the OneNote app)")
     p.add_argument("notebook"); p.add_argument("name")
     sub.add_parser("status", help="freshness of the local index")
@@ -134,6 +142,12 @@ def main(argv: list[str] | None = None) -> int:
                 sys.stdin.read() if a.body == "-" else a.body)
             _dump(create_page(idx, a.notebook, a.section, a.title, body,
                               "text" if a.text else "markdown"))
+        elif a.cmd == "append":
+            from .app_control import append_to_page
+            body = Path(a.body_file).read_text() if a.body_file else (
+                sys.stdin.read() if a.body == "-" else a.body)
+            _dump(append_to_page(idx, a.page, a.notebook, body, a.image, a.caption, a.width,
+                                 section=a.section))
         elif a.cmd == "new-section":
             from .app_control import create_section
             _dump(create_section(idx, a.notebook, a.name))
