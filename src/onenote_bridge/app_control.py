@@ -1126,3 +1126,28 @@ def append_to_page(idx: OneNoteIndex, page: str, notebook: str | None = None, ma
                                   + "; ".join(list(lost)[:5]) + ". Check the page (Edit › Undo in OneNote).")
     _check_ink(out, p, ink_before, started, verify_timeout or 30)
     return out
+
+
+def sync_and_wait(page: Page, timeout: float = 15.0) -> dict:
+    """Ask OneNote for Mac to sync every notebook (File › Sync All Notebooks: no typing, no focus
+    change) and wait briefly for this page's ink to be re-saved. Work written on another device
+    (iPad, phone, web) only reaches this Mac's cache when OneNote syncs that notebook, which in
+    the background can take minutes."""
+    from .cache_ink import find_page_blob
+
+    found = find_page_blob(page.id, page.title)
+    before = found[0].stat().st_mtime if found else 0.0
+    try:
+        if subprocess.run(["pgrep", "-x", APP], capture_output=True).returncode != 0:
+            return {"synced": False, "reason": "OneNote for Mac isn't running."}
+        _menu("File", "Sync All Notebooks")
+    except AppControlError as e:
+        return {"synced": False, "reason": str(e)}
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        time.sleep(1.5)
+        found = find_page_blob(page.id, page.title)
+        if found and found[0].stat().st_mtime > before:
+            time.sleep(1.0)  # let the write finish
+            return {"synced": True, "page_updated": True}
+    return {"synced": True, "page_updated": False}

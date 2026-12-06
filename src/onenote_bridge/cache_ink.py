@@ -357,7 +357,7 @@ def load_page_ink(page_guid: str, title: str = "") -> PageInk | None:
             tiles.append([(t, b)])
             used = h
     width = int(max_x * scale - left + 40)
-    page = PageInk(strokes, ink_spans, scale, int(left), width, tiles, path.name, st.st_mtime)
+    page = PageInk(strokes, ink_spans, scale, int(left), width, tiles, str(path), st.st_mtime)
     if len(_page_cache) >= 2:
         _page_cache.pop(next(iter(_page_cache)))
     _page_cache[ck] = page
