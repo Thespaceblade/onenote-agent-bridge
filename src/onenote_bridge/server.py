@@ -195,18 +195,20 @@ def create_section(notebook: str, name: str) -> str:
 @_write_tool
 def append_to_page(page: str, notebook: str | None = None, section: str | None = None,
                    markdown: str = "", images: list[str] | None = None,
-                   captions: list[str] | None = None, image_width: float = 720) -> str:
+                   captions: list[str] | None = None, image_width: float = 720,
+                   allow_duplicates: bool = False) -> str:
     """Add to the END of an existing page, below everything already on it (handwriting and
     other content are never touched). `markdown`: text to add first (formatting kept).
     `images`: local PNG/JPEG paths, data: URIs or base64, added in order; `captions`: optional
     bold line above each image (same order). image_width: max display width in points (pixels
     are kept). `page` must be a page id or the exact title (use notebook/section if titles
     repeat). Several images in one call is fine, e.g. all problems of a practice exam.
+    Images already on the page (same pixels) are skipped unless allow_duplicates=true.
     Returns whether OneNote saved the images and whether the page's existing text is unchanged."""
     from .app_control import append_to_page as _append
 
     return _j(_append(_index, page, notebook, markdown, images, captions, image_width,
-                      section=section))
+                      section=section, allow_duplicates=allow_duplicates))
 
 
 @mcp.tool()

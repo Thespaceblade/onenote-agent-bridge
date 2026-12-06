@@ -82,7 +82,8 @@ Text (Markdown) and images (file paths or base64, each with an optional bold cap
 3. Switch the Draw tab to **Text Mode**, so a click can't leave an ink dot. The tool you had (Pen, Highlighter…) is restored afterwards.
 4. Scroll the page to the bottom and click in the blank margin OneNote always keeps below the last item, which starts a new, separate block there. This needs a real mouse click: System Events' `click at` doesn't reach OneNote's page canvas. The pointer is put back, and the click only happens if the topmost window at that point is OneNote's (otherwise it brings OneNote forward and retries, or stops).
 5. Paste the text, then each caption and image. Images are pasted as PNG with a DPI setting that caps the displayed width (default 720 pt) while keeping every pixel. Each image is confirmed by watching for OneNote's new image file.
-6. Once OneNote re-indexes the page, compare its existing typed text with what it was before and report whether anything changed.
+6. Images whose pixels already match an image on the page are skipped, unless `allow_duplicates` is set. This was added after a problem image got added a second time to a page where it had already been dragged in by hand.
+7. Once OneNote re-indexes the page, compare its existing typed text with what it was before and report whether anything changed.
 
 New pastes live in `cache/tmp` until OneNote uploads them. The cache readers look there too, so `view_images` and `view_page` show fresh content right away.
 

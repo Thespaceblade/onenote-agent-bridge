@@ -912,6 +912,28 @@ def _new_image_blobs(since: float, cache_dir: Path = CACHE_DIR) -> list[Path]:
     return out
 
 
+def _pixel_key(img) -> str:
+    import hashlib
+
+    im = img.convert("RGB")
+    return f"{im.size}:" + hashlib.sha1(im.tobytes()).hexdigest()
+
+
+def _images_on_page(p: Page) -> set[str]:
+    from PIL import Image
+
+    from .cache_images import page_images
+
+    keys = set()
+    for pi in page_images(p.id, p.title) or []:
+        try:
+            with Image.open(pi.path) as im:
+                keys.add(_pixel_key(im))
+        except Exception:
+            pass
+    return keys
+
+
 def _typed_text(p: Page) -> Counter:
     return Counter(e.raw for e in p.elements[1:] if e.kind == "text")  # [0] is the title
 
@@ -936,7 +958,7 @@ def find_page_exact(idx: OneNoteIndex, page: str, notebook: str | None = None,
 def append_to_page(idx: OneNoteIndex, page: str, notebook: str | None = None, markdown: str = "",
                    images: list[str] | None = None, captions: list[str] | None = None,
                    image_width: float = 720, verify_timeout: float = 90,
-                   section: str | None = None) -> dict:
+                   section: str | None = None, allow_duplicates: bool = False) -> dict:
     """Add text and/or images at the end of an existing page, below everything already on it.
     Order: `markdown` first, then each image with its caption (bold, on the line above)."""
     images = list(images or [])
@@ -955,6 +977,26 @@ def append_to_page(idx: OneNoteIndex, page: str, notebook: str | None = None, ma
         raise AppControlError(f"OneNote's index has no id for section {p.section!r} yet.")
     before = _typed_text(p)
     before_mod = p.modified
+    skipped: list[str] = []
+    if pngs and not allow_duplicates:
+        import io
+
+        from PIL import Image
+
+        on_page = _images_on_page(p)
+        keep = []
+        for (png, size), cap, src in zip(pngs, captions, images):
+            if _pixel_key(Image.open(io.BytesIO(png))) in on_page:
+                skipped.append(cap or (src if len(src) < 200 else "an image"))
+            else:
+                keep.append(((png, size), cap))
+        pngs = [k[0] for k in keep]
+        captions = [k[1] for k in keep]
+        if not pngs and not markdown.strip():
+            return {"appended_to": f"{p.notebook} › {p.section} › {p.title}", "text": False,
+                    "images": 0, "skipped_already_on_page": skipped,
+                    "note": "Every image is already on this page; nothing was added. Pass "
+                            "allow_duplicates=true to add another copy."}
     _dismiss_dialog()
     ensure_running()
     _open_link(_link(nb, p.section, sec_guid, p))
@@ -1020,13 +1062,16 @@ def append_to_page(idx: OneNoteIndex, page: str, notebook: str | None = None, ma
                     pass
 
     out: dict = {"appended_to": f"{nb.title} › {p.section} › {p.title}",
-                 "text": bool(markdown.strip()), "images": len(images)}
+                 "text": bool(markdown.strip()), "images": len(pngs)}
+    if skipped:
+        out["skipped_already_on_page"] = skipped
     if images:
         out["images_confirmed_saved"] = added_images
     if verify_timeout:
         end = time.monotonic() + verify_timeout
         cap_words = [w.lower() for w in re.findall(r"[A-Za-z0-9]{4,}", markdown + " " + " ".join(captions))][:4]
         now = None
+        seen_text = not cap_words
         while time.monotonic() < end:
             time.sleep(4)
             now = idx.get_page(p.id)
@@ -1034,13 +1079,16 @@ def append_to_page(idx: OneNoteIndex, page: str, notebook: str | None = None, ma
                 continue
             text = " ".join(_typed_text(now).elements()).lower()
             if all(w in text for w in cap_words):
+                seen_text = True
                 break
         if now is None or now.modified == before_mod:
             out["verified"] = False
             out["note"] = "OneNote hasn't re-indexed the page yet; check it in a minute."
         else:
             lost = before - _typed_text(now)
-            out["verified"] = not lost
+            out["existing_text_unchanged"] = not lost
+            out["new_text_indexed"] = seen_text
+            out["verified"] = not lost and seen_text
             if lost:
                 out["warning"] = ("Some text that was already on the page changed: "
                                   + "; ".join(list(lost)[:5]) + ". Check the page (Edit › Undo in OneNote).")
