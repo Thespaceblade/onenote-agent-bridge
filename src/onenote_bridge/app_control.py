@@ -171,12 +171,17 @@ def ensure_running() -> None:
             except AppControlError:
                 pass
         raise AppControlError("Couldn't start OneNote for Mac.")
-    if _osascript('tell application "System Events" to return count of windows of process "Microsoft OneNote"') == "0":
-        subprocess.run(["open", "-a", APP], check=False)  # running with its window closed: reopen it
-        for _ in range(20):
-            time.sleep(0.5)
-            if _osascript('tell application "System Events" to return count of windows of process "Microsoft OneNote"') != "0":
-                return
+    count = 'tell application "System Events" to return count of windows of process "Microsoft OneNote"'
+    if _osascript(count) == "0":
+        # running with its window closed: reopen it (as clicking its Dock icon would)
+        for attempt in (["open", "-a", APP], ["osascript", "-e", f'tell application "{APP}" to reopen']):
+            subprocess.run(attempt, check=False, capture_output=True)
+            for _ in range(30):
+                time.sleep(0.5)
+                if _osascript(count) != "0":
+                    return
+        raise AppControlError("OneNote is running but has no window open, and reopening it "
+                              "didn't work; open a OneNote window and try again.")
 
 
 def state() -> AppState:
@@ -984,12 +989,304 @@ def find_page_exact(idx: OneNoteIndex, page: str, notebook: str | None = None,
     return hits[0]
 
 
+# ---------------------------------------------------------------- grid placement
+_GEOM = r"""
+on run argv
+	tell application "System Events" to tell process "Microsoft OneNote"
+		set w to my mainWin()
+		set sa to scroll area 1 of splitter group 1 of group 1 of splitter group 1 of w
+		try
+			set value of (first scroll bar of sa whose orientation is "AXHorizontalOrientation") to 0.0
+		end try
+		if (count of argv) > 0 then
+			set value of (first scroll bar of sa whose orientation is "AXVerticalOrientation") to ((item 1 of argv) as real)
+			delay 0.5
+		end if
+		set {lx, ly} to position of (UI element 1 of sa)
+		set {sx, sy} to position of sa
+		set {sw, sh} to size of sa
+		return (lx as text) & "," & (ly as text) & "," & (sx as text) & "," & (sy as text) & "," & (sw as text) & "," & (sh as text)
+	end tell
+end run
+"""
+
+_VIEW_INFO = r"""
+on run argv
+	tell application "System Events" to tell process "Microsoft OneNote"
+		if frontmost is false then error "OneNote is no longer in front; stopped."
+		set tg to tab group 1 of my mainWin()
+		set prevTab to ""
+		repeat with b in (radio buttons of tg)
+			if value of b is 1 then set prevTab to title of b
+		end repeat
+		click radio button "View" of tg
+		delay 0.5
+		set zm to ""
+		set pst to ""
+		repeat with g in (UI elements of scroll area 1 of tg)
+			repeat with e in (UI elements of g)
+				try
+					if role of e is "AXComboBox" and description of e is "Zoom" then set zm to (value of e) as text
+				end try
+				set t to ""
+				try
+					set t to title of e
+				end try
+				if t is "Paper Style" then
+					perform action "AXShowMenu" of e
+					delay 0.7
+					try
+						repeat with grp in (UI elements of (UI element 1 of menu item 1 of menu 1 of e))
+							repeat with rb in (radio buttons of grp)
+								if value of rb is 1 then set pst to (description of rb) as text
+							end repeat
+						end repeat
+					end try
+					if frontmost then key code 53
+					delay 0.2
+				end if
+			end repeat
+		end repeat
+		if prevTab is not "" and prevTab is not "View" then click radio button prevTab of tg
+		return pst & "|" & zm
+	end tell
+end run
+"""
+
+
+@dataclass
+class _Geom:
+    lx: float  # screen position of the page's (0, 0)
+    ly: float
+    sx: float  # visible canvas
+    sy: float
+    sw: float
+    sh: float
+
+
+def _geom(scroll: float | None = None) -> _Geom:
+    return _Geom(*(float(t) for t in _ax(_GEOM, *([f"{scroll:.5f}"] if scroll is not None else [])).split(",")))
+
+
+def _view_info() -> tuple[str, float]:
+    """(paper style, zoom) of the page on screen, e.g. ("Small Grid", 1.0); style "" = plain."""
+    style, _, zoom = _ax(_VIEW_INFO).partition("|")
+    style = "" if style in ("None", "missing value") else style
+    try:
+        z = float(zoom.strip().rstrip("%")) / 100
+    except ValueError:
+        z = 1.0
+    return style, z if 0.1 < z < 10 else 1.0
+
+
+def _content_bottom(scale: float) -> tuple[float | None, _Geom]:
+    """Bottom of everything on the page in inches, from OneNote's own layout: it lets you scroll
+    exactly SCROLL_PAD_PT past the lowest content (text, images and ink alike). None when the
+    page is shorter than one 11-inch screenful (OneNote's minimum), so the cache has to say."""
+    from .layout import MIN_PAGE_IN, SCROLL_PAD_PT
+
+    g = _geom(1.0)
+    doc = g.sy + g.sh - g.ly  # full scrollable height, screen points
+    if doc <= MIN_PAGE_IN * scale + 2:
+        return None, g
+    # measured at 100% zoom; whether the padding scales with zoom is unknown, so assume the
+    # smaller padding (a lower, safer bottom)
+    return (doc - SCROLL_PAD_PT * min(1.0, scale / 96)) / scale, g
+
+
+def _bring_into_view(y_in: float, scale: float, frac: float = 0.7) -> _Geom:
+    """Scroll so page height y_in sits `frac` of the way down the visible canvas (well clear of
+    menu-bar overlays at the top of the screen) and return the new geometry."""
+    g = _geom(1.0)
+    rng = g.sy - g.ly  # how far it scrolls, screen points
+    if rng <= 0:
+        return g
+    v = (y_in * scale - frac * g.sh) / rng
+    return _geom(max(0.0, min(1.0, v)))
+
+
+def _plan_grid(p: Page, style: str, zoom: float) -> dict:
+    """Grid size, left edge and image width for this page (inches)."""
+    from .layout import GRID_IN, ink_period, ink_phase, read_layout
+
+    lay = read_layout(p.id, p.title)
+    grid, origin = GRID_IN.get(style, (None, 0.0))
+    source = {"Small Grid": "Small Grid: measured (1/6 in)",
+              "Medium Grid": "Medium Grid: measured from handwriting on your Medium Grid pages (1 cm)"
+              }.get(style, "")
+    if grid is None and lay and style:
+        per = ink_period(lay.ink_bottoms)
+        if per:
+            grid, source = per[0], f"estimated from handwriting ({style} isn't measured)"
+    if grid is None:
+        grid, source = 1 / 6, ("no grid on this page" if not style
+                               else f"unknown: {style} isn't measured and there isn't enough handwriting; 1/6 in steps")
+    if style and lay:  # where the lines start: this page's own handwriting knows best
+        ph = ink_phase(lay.ink_bottoms, grid)
+        if ph and (style not in GRID_IN or min(abs(ph[0] - origin), grid - abs(ph[0] - origin)) < 0.05):
+            origin = ph[0]
+    origin %= grid
+    first = lay.first_picture() if lay else None
+    title = lay.title_box() if lay else None
+    left = first.x if first else (title.x if title else 0.5)
+    return {"layout": lay, "grid": grid, "origin": origin, "grid_source": source, "left": left,
+            "first_width": first.w if first else None}
+
+
+def _click_canvas(x: float, y: float) -> None:
+    """Real click at screen point (x, y) inside OneNote's page; if another app's window covers
+    that spot, the caller scrolls and tries elsewhere."""
+    r = _osascript(_REAL_CLICK, f"{x:.1f}", f"{y:.1f}", lang="JavaScript")
+    if r != "ok":
+        raise _Covered(r.split(":", 1)[-1])
+
+
+class _Covered(AppControlError):
+    pass
+
+
+def _placed_at(p: Page, targets: list[tuple[float, float]], timeout: float) -> list[tuple[float, float] | None]:
+    """Read back, from OneNote's saved copy of the page, the top-left of the text box each paste
+    created (matched to its target within 0.3 inch)."""
+    from .layout import read_layout
+
+    end = time.monotonic() + timeout
+    found: list = [None] * len(targets)
+    while True:
+        lay = read_layout(p.id, p.title)
+        if lay:
+            for i, (tx, ty) in enumerate(targets):
+                near = [b for b in lay.outlines + lay.pictures
+                        if abs(b.x - tx) < 0.3 and abs(b.y - ty) < 0.3]
+                if near:
+                    b = min(near, key=lambda b: abs(b.x - tx) + abs(b.y - ty))
+                    found[i] = (b.x, b.y)
+        if all(found) or time.monotonic() > end:
+            return found
+        time.sleep(3)
+
+
+
+def _append_grid(p: Page, on_page, markdown: str, pngs: list, captions: list[str],
+                 image_width: float | None, space_below_squares: int | None, gap_squares: int,
+                 paste, paste_image, dry_run: bool = False) -> dict:
+    """Place each item in its own box at a computed grid point (see append_to_page)."""
+    from .layout import LEFT_MARGIN_IN, MIN_PAGE_IN, PASTE_DY_IN, SCROLL_PAD_PT, snap
+
+    style, zoom = _view_info()
+    scale = 96 * zoom  # screen points per page inch
+    plan = _plan_grid(p, style, zoom)
+    lay, grid, oy = plan["layout"], plan["grid"], plan["origin"]
+    # Vertical lines are assumed to start at x = 0. OneNote won't start a text box left of the
+    # page's 0.5-inch margin (it moves it there), so use the first grid line from there on.
+    x0 = snap(plan["left"], grid)
+    if x0 < LEFT_MARGIN_IN - 1e-6:
+        x0 = snap(LEFT_MARGIN_IN, grid, "up")
+    width_in = image_width / 72 if image_width else (plan["first_width"] or 5.0)
+    width_in = max(6, round(width_in / grid)) * grid
+    reach = (SCROLL_PAD_PT - 30) / 96  # OneNote can only scroll this far past the content
+    work = (space_below_squares if space_below_squares is not None else round(3.5 / grid)) * grid
+    notes = []
+    if work > reach:
+        notes.append(f"Space below each image capped at {int(reach / grid)} squares: OneNote "
+                     "doesn't scroll further past the last thing on a page.")
+        work = int(reach / grid) * grid
+    gap = max(1, gap_squares) * grid
+
+    bottom, _g = _content_bottom(scale)
+    if bottom is None:  # short page: OneNote's layout doesn't say, the cache does
+        bottom = min(lay.cache_bottom() if lay else 1.5, MIN_PAGE_IN - SCROLL_PAD_PT / 96)
+    # Under an image OneNote keeps an empty line in the image's box; a click on it would add to
+    # that box, so leave more room than that below any image.
+    after_image = lambda: max(work, gap, 0.6)  # noqa: E731
+    # If the page ends with an image nobody has written under yet, leave it its work space.
+    ends_with_image = bool(lay) and lay.ends_with_image(bottom)
+    y = snap(bottom + (after_image() if ends_with_image else gap), grid, "up", oy)
+
+    items: list[tuple[str, dict[str, bytes], float]] = []  # (label, clipboard, height estimate)
+    if markdown.strip():
+        items.append(("text", {"public.utf8-plain-text": markdown.encode(),
+                               "public.html": markdown_to_html(markdown).encode()},
+                      0.3 * (markdown.count("\n") + 1)))
+    for k, ((png, (w, h)), cap) in enumerate(zip(pngs, captions), 1):
+        tag = f'<img src="data:image/png;base64,{base64.b64encode(png).decode()}" width="{round(width_in * 96)}">'
+        head = f"<p><b>{html.escape(cap.strip())}</b></p>" if cap.strip() else ""
+        items.append((f"image {k}" + (f" ({cap.strip()})" if cap.strip() else ""),
+                      {"public.html": f"<html><body>{head}{tag}</body></html>".encode()},
+                      width_in * h / max(w, 1) + (0.35 if head else 0)))
+
+    placed = []
+    if dry_run:
+        for label, _types, est_h in items:
+            placed.append({"item": label, "target_in": [round(x0, 4), round(y, 4)]})
+            if label.startswith("image"):
+                placed[-1]["width_in"] = round(width_in, 4)
+            y = snap(y + est_h + (after_image() if label.startswith("image") else gap), grid, "up", oy)
+    for label, types, est_h in ([] if dry_run else items):
+        if not on_page(state()):
+            raise AppControlError("OneNote moved away from the page; stopped. " + (
+                f"Already placed: {', '.join(d['item'] for d in placed)}." if placed else "Nothing was written."))
+        covered = ""
+        for frac in (0.7, 0.45, 0.9):
+            g = _bring_into_view(y, scale, frac)
+            # OneNote stores the box at whole screen points: aim at the nearest one
+            cx = g.lx + round(x0 * scale) + 0.5
+            cy = g.ly + round((y + PASTE_DY_IN) * scale) + 0.5
+            if not (g.sy + 4 < cy < g.sy + g.sh - 4 and g.sx + 4 < cx < g.sx + g.sw - 4):
+                continue
+            try:
+                _click_canvas(cx, cy)
+                break
+            except _Covered as e:
+                covered = str(e)
+                _osascript(_ACTIVATE, APP)
+                time.sleep(0.4)
+        else:
+            raise AppControlError("Couldn't reach the spot below the page's content "
+                                  + (f"(another window, {covered}, covers it)" if covered else "")
+                                  + ("; already placed: " + ", ".join(d["item"] for d in placed) if placed
+                                     else "; nothing was written."))
+        time.sleep(0.4)
+        (paste_image if label.startswith("image") else paste)(types)
+        placed.append({"item": label, "target_in": [round(x0, 4), round(y, 4)]})
+        if label.startswith("image"):
+            placed[-1]["width_in"] = round(width_in, 4)
+        time.sleep(0.8)
+        nb_, _g = _content_bottom(scale)
+        bottom = max(nb_ if nb_ is not None else 0.0, y + est_h)
+        y = snap(bottom + (after_image() if label.startswith("image") else gap), grid, "up", oy)
+    out = {"grid_in": round(grid, 5), "grid_origin_y_in": round(oy, 4), "grid_from": plan["grid_source"], "paper_style": style or "plain",
+           "left_in": round(x0, 4), "placed": placed}
+    if ends_with_image:
+        out["left_space_under_last_image"] = True
+    if zoom != 1.0:
+        out["zoom"] = zoom
+    if notes:
+        out["notes"] = notes
+    return out
+
+
 def append_to_page(idx: OneNoteIndex, page: str, notebook: str | None = None, markdown: str = "",
                    images: list[str] | None = None, captions: list[str] | None = None,
-                   image_width: float = 720, verify_timeout: float = 90,
-                   section: str | None = None, allow_duplicates: bool = False) -> dict:
+                   image_width: float | None = None, verify_timeout: float = 90,
+                   section: str | None = None, allow_duplicates: bool = False,
+                   layout: str = "grid", space_below_squares: int | None = None,
+                   gap_squares: int = 2, dry_run: bool = False) -> dict:
     """Add text and/or images at the end of an existing page, below everything already on it.
-    Order: `markdown` first, then each image with its caption (bold, on the line above)."""
+    Order: `markdown` first, then each image with its caption (bold, on the line above).
+
+    layout="grid" (default): each item goes in its own box at the page's left margin (the first
+    image's left edge, else the title's), snapped to the page's grid, `gap_squares` below the
+    lowest content (ink, images and text), and each image is followed by `space_below_squares`
+    blank squares for handwritten work (default about 3.5 inches). Images in one call share a
+    width: `image_width` points (72 per inch), else the width of the page's first image, else
+    5 inches, rounded to whole squares. layout="flow" types everything in one box at the
+    bottom left, as earlier versions did. dry_run=True (grid only) works out and returns where
+    everything would go without writing anything."""
+    if layout not in ("grid", "flow"):
+        raise ValueError('layout must be "grid" or "flow".')
+    if dry_run and layout != "grid":
+        raise ValueError("dry_run needs layout=\"grid\".")
     images = list(images or [])
     captions = list(captions or [])
     if not markdown.strip() and not images:
@@ -997,7 +1294,7 @@ def append_to_page(idx: OneNoteIndex, page: str, notebook: str | None = None, ma
     if len(captions) > len(images):
         raise ValueError("More captions than images.")
     captions += [""] * (len(images) - len(captions))
-    pngs = [_load_image(s, image_width) for s in images]  # fail early on a bad image
+    pngs = [_load_image(s, image_width or 720) for s in images]  # fail early on a bad image
 
     p = find_page_exact(idx, page, notebook, section)
     nb = find_notebook(idx, p.notebook_id)
@@ -1039,18 +1336,13 @@ def append_to_page(idx: OneNoteIndex, page: str, notebook: str | None = None, ma
 
     started = time.time()
     added_images = 0
+    placement: dict | None = None
     with _Focus(), _Clipboard() as clip:
-        prev_tool = _ax(_TEXT_MODE, "Text Mode")
+        prev_tool = "" if dry_run else _ax(_TEXT_MODE, "Text Mode")
         try:
             _guard["check"] = on_page
             if not on_page(state()):
                 raise AppControlError("OneNote moved away from the page; nothing was written.")
-            x, y = _ax(_BOTTOM_SPOT).split(",")
-            if not on_page(state()):
-                raise AppControlError("OneNote moved away from the page; nothing was written.")
-            _click_in_onenote(x, y)
-            time.sleep(0.4)
-            first = True
 
             def paste(types: dict[str, bytes]) -> None:
                 clip.put_data(types)
@@ -1061,30 +1353,46 @@ def append_to_page(idx: OneNoteIndex, page: str, notebook: str | None = None, ma
                 if msg:
                     raise AppControlError(f"OneNote refused the paste: {msg}")
 
-            def newline() -> None:
-                nonlocal first
-                if not first:
-                    _typing("return")
-                    time.sleep(0.2)
-                first = False
-
-            if markdown.strip():
-                newline()
-                paste({"public.utf8-plain-text": markdown.encode(),
-                       "public.html": markdown_to_html(markdown).encode()})
-            for (png, _size), cap in zip(pngs, captions):
-                if cap.strip():
-                    newline()
-                    paste({"public.utf8-plain-text": cap.encode(),
-                           "public.html": markdown_to_html(f"**{cap.strip()}**").encode()})
-                newline()
+            def paste_image(types: dict[str, bytes]) -> None:
+                nonlocal added_images
                 n0 = len(_new_image_blobs(started))
-                paste({"public.png": png})
+                paste(types)
                 for _ in range(20):
                     if len(_new_image_blobs(started)) > n0:
                         added_images += 1
                         break
                     time.sleep(0.25)
+
+            if layout == "grid":
+                placement = _append_grid(p, on_page, markdown, pngs, captions, image_width,
+                                         space_below_squares, gap_squares, paste, paste_image,
+                                         dry_run)
+            else:
+                x, y = _ax(_BOTTOM_SPOT).split(",")
+                if not on_page(state()):
+                    raise AppControlError("OneNote moved away from the page; nothing was written.")
+                _click_in_onenote(x, y)
+                time.sleep(0.4)
+                first = True
+
+                def newline() -> None:
+                    nonlocal first
+                    if not first:
+                        _typing("return")
+                        time.sleep(0.2)
+                    first = False
+
+                if markdown.strip():
+                    newline()
+                    paste({"public.utf8-plain-text": markdown.encode(),
+                           "public.html": markdown_to_html(markdown).encode()})
+                for (png, _size), cap in zip(pngs, captions):
+                    if cap.strip():
+                        newline()
+                        paste({"public.utf8-plain-text": cap.encode(),
+                               "public.html": markdown_to_html(f"**{cap.strip()}**").encode()})
+                    newline()
+                    paste_image({"public.png": png})
         finally:
             _guard.clear()
             if prev_tool and prev_tool != "Text Mode":
@@ -1093,6 +1401,11 @@ def append_to_page(idx: OneNoteIndex, page: str, notebook: str | None = None, ma
                 except AppControlError:
                     pass
 
+    if dry_run:
+        return {"dry_run": True, "page": f"{nb.title} › {p.section} › {p.title}",
+                "skipped_already_on_page": skipped, "placement": placement,
+                "note": "Nothing was written. Heights of new items are estimates; a real append "
+                        "measures each one after pasting it."}
     out: dict = {"appended_to": f"{nb.title} › {p.section} › {p.title}",
                  "text": bool(markdown.strip()), "images": len(pngs)}
     if skipped:
@@ -1125,6 +1438,22 @@ def append_to_page(idx: OneNoteIndex, page: str, notebook: str | None = None, ma
                 out["warning"] = ("Some text that was already on the page changed: "
                                   + "; ".join(list(lost)[:5]) + ". Check the page (Edit › Undo in OneNote).")
     _check_ink(out, p, ink_before, started, verify_timeout or 30)
+    if placement:
+        from .layout import snap
+
+        got = _placed_at(p, [tuple(d["target_in"]) for d in placement["placed"]],
+                         min(60.0, verify_timeout or 30))
+        g, oy = placement["grid_in"], placement["grid_origin_y_in"]
+        for d, xy in zip(placement["placed"], got):
+            if xy is None:
+                d["actual_in"] = None
+                continue
+            d["actual_in"] = [round(xy[0], 4), round(xy[1], 4)]
+            d["on_grid"] = abs(xy[0] - snap(xy[0], g)) < 0.02 and abs(xy[1] - snap(xy[1], g, origin=oy)) < 0.02
+        if any(d.get("actual_in") is None for d in placement["placed"]):
+            placement.setdefault("notes", []).append(
+                "OneNote hasn't saved some new boxes yet, so their position couldn't be read back.")
+        out["placement"] = placement
     return out
 
 

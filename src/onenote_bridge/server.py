@@ -32,7 +32,9 @@ mcp = FastMCP(
         "Writing: create_page adds a new page (title + Markdown body) to a section, "
         "create_section adds a section, and append_to_page adds Markdown text and/or images "
         "(file paths or base64, each with an optional caption) at the END of an existing page, "
-        "below everything on it. They drive the OneNote for Mac app itself (it comes to the front "
+        "below everything on it, neatly: each item in its own box at the page's left margin, "
+        "snapped to the page's grid, with blank squares left under each image for handwritten "
+        "work (dry_run=true previews the positions). They drive the OneNote for Mac app itself (it comes to the front "
         "for a few seconds; the clipboard and the user's Draw tool are restored afterwards). They "
         "only ever add: nothing here edits, moves or deletes existing content. Writes need a page "
         "id or exact title (never fuzzy). open_page shows a page in OneNote. Only write when the "
@@ -221,20 +223,33 @@ def create_section(notebook: str, name: str) -> str:
 @_write_tool
 def append_to_page(page: str, notebook: str | None = None, section: str | None = None,
                    markdown: str = "", images: list[str] | None = None,
-                   captions: list[str] | None = None, image_width: float = 720,
-                   allow_duplicates: bool = False) -> str:
+                   captions: list[str] | None = None, image_width: float | None = None,
+                   allow_duplicates: bool = False, layout: str = "grid",
+                   space_below_squares: int | None = None, gap_squares: int = 2,
+                   dry_run: bool = False) -> str:
     """Add to the END of an existing page, below everything already on it (handwriting and
     other content are never touched). `markdown`: text to add first (formatting kept).
     `images`: local PNG/JPEG paths, data: URIs or base64, added in order; `captions`: optional
-    bold line above each image (same order). image_width: max display width in points (pixels
-    are kept). `page` must be a page id or the exact title (use notebook/section if titles
-    repeat). Several images in one call is fine, e.g. all problems of a practice exam.
-    Images already on the page (same pixels) are skipped unless allow_duplicates=true.
-    Returns whether OneNote saved the images and whether the page's existing text is unchanged."""
+    bold line above each image (same order). `page` must be a page id or the exact title (use
+    notebook/section if titles repeat). Several images in one call is fine, e.g. all problems
+    of a practice exam. Images already on the page (same pixels) are skipped unless
+    allow_duplicates=true.
+    layout="grid" (default) places each item neatly: at the page's left margin (its first
+    image's left edge, else the title's), snapped to the page's grid, gap_squares below the
+    lowest handwriting/image/text, with space_below_squares blank squares under each image for
+    handwritten work (default about 3.5 inches; if the page already ends with an image nobody has
+    written under, that space is left under it too). All images in one call get the same width:
+    image_width points (72 per inch), else the page's first image's width, else 5 inches, rounded
+    to whole squares; full resolution is kept. layout="flow" puts everything in one box at the
+    bottom left instead. dry_run=true returns where everything would go without writing.
+    Returns whether OneNote saved the images, whether the page's existing text and ink are
+    unchanged, and where each item was placed (read back from OneNote's saved page)."""
     from .app_control import append_to_page as _append
 
     return _j(_append(_index, page, notebook, markdown, images, captions, image_width,
-                      section=section, allow_duplicates=allow_duplicates))
+                      section=section, allow_duplicates=allow_duplicates, layout=layout,
+                      space_below_squares=space_below_squares, gap_squares=gap_squares,
+                      dry_run=dry_run))
 
 
 @mcp.tool()
