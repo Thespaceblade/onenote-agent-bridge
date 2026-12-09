@@ -111,16 +111,24 @@ def search(query: str, notebook: str | None = None, since: str | None = None,
 
 
 @mcp.tool()
-def view_page(page: str, notebook: str | None = None, part: int | None = None) -> list:
+def view_page(page: str, notebook: str | None = None, part: int | None = None,
+              sync: bool = True) -> list:
     """See the page's actual handwriting — every pen stroke rendered to PNG from OneNote's local
     cache (on-device, live). Use this to check handwritten math, proofs and diagrams. Only ink
     is drawn; get typed text and pasted-image text from read_page. Long pages come back as
-    several images top-to-bottom; pass part=N (1-based) for one."""
+    several images top-to-bottom; pass part=N (1-based) for one. sync=true (default) first asks
+    OneNote to sync, so work just written or erased on an iPad/phone shows up (adds a few
+    seconds)."""
     from datetime import datetime
 
     from .cache_ink import render_page_ink
 
     p = _index.get_page(page, notebook)
+    synced = None
+    if sync:
+        from .app_control import sync_and_wait
+
+        synced = sync_and_wait(p)
     r = render_page_ink(p.id, p.title, [part] if part else None)
     if r is None:
         return [f"No handwriting found in OneNote's local cache for {p.notebook} › {p.section} › "
@@ -130,7 +138,13 @@ def view_page(page: str, notebook: str | None = None, part: int | None = None) -
     shown = ", ".join(str(i) for i, _ in r.tiles)
     out: list = [f"{p.notebook} › {p.section} › {p.title}: {r.strokes} pen strokes in {r.parts} "
                  f"part(s) (stretches of the page with ink, top to bottom; showing {shown}). "
-                 f"Cache updated {when}. Ink only — typed text and pasted images are in read_page."]
+                 f"Cache updated {when}. Ink only — typed text and pasted images are in read_page."
+                 + ("" if synced is None else
+                    " Synced with OneNote just now." if synced.get("page_updated") else
+                    " Asked OneNote to sync; nothing newer arrived for this page." if synced.get("synced")
+                    else f" Couldn't sync ({synced.get('reason')}).")
+                 + " This is the latest version that has reached this Mac: if the user just wrote "
+                   "or erased on another device and it isn't reflected, it hasn't synced yet."]
     for i, png in r.tiles:
         out.append(Image(data=png, format="png"))
     if r.parts > len(r.tiles) and not part:
