@@ -111,7 +111,7 @@ Handwriting is the exception: OneNote's index can take many minutes to recognise
 
 ### Limits
 
-- **Grid placement has been measured on Small Grid pages at 100% zoom.** For Medium, Large and Very Large grid and the ruled styles, the spacing comes from the page's handwriting when there's enough of it; otherwise items are aligned to 1/6-inch steps, and the result says so (`grid_from`). At other zoom levels the screen mapping is scaled. Whether OneNote's 405 pt scroll margin scales with zoom hasn't been measured, so the tool assumes the reading that puts the bottom lower (safer).
+- **Grid size is only measured for Small Grid (1/6 inch).** OneNote for Mac doesn't save the paper style into its cache, and leaves the grid out of both Save As PDF and its page thumbnails. So the other sizes (Medium, Large, Very Large, and the ruled styles) can't be measured without looking at the screen. For those, the spacing comes from the page's handwriting when there's enough of it; otherwise items are aligned to 1/6-inch steps. The result says which (`grid_from`). Placement itself is exact at any zoom (tested at 150%). At zooms other than 100%, the page bottom is estimated on the safe side, which may leave a little extra space.
 - Only notebooks that are **open in OneNote for Mac** are available. To make one visible to agents, open it (File › Open).
 - In *text* form, handwriting is words only: math, diagrams and layout are lost. Use `view_page` to see the real strokes.
 - `view_page` draws **ink only**, in black. Typed text and pasted images aren't drawn on it; `read_page` has those. Pen colors and highlighters aren't reproduced.
