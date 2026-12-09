@@ -182,8 +182,13 @@ def snap(v: float, step: float, how: str = "nearest", origin: float = 0.0) -> fl
 IMAGE_CLEAR_IN = 0.6
 
 
+def gap_under(gap: float, below_image: bool, work: float = 0.0) -> float:
+    """Room to leave under the last thing: `gap`, but at least IMAGE_CLEAR_IN under an image,
+    and `work` (blank space for writing, only when asked for) under an image this call added."""
+    return max(gap, IMAGE_CLEAR_IN, work) if below_image else gap
+
+
 def first_y(bottom: float, grid: float, origin: float, gap: float, below_image: bool) -> float:
-    """Top of the first new box: `gap` below the lowest content, on a grid line. Below an image
-    it needs IMAGE_CLEAR_IN instead if that's more. Never the work space reserved under images
-    added in the same call: the user wants new items just under what's already there."""
-    return snap(bottom + (max(gap, IMAGE_CLEAR_IN) if below_image else gap), grid, "up", origin)
+    """Top of the first new box: `gap` below the lowest content, on a grid line (see gap_under).
+    Nothing extra for work under what's already on the page."""
+    return snap(bottom + gap_under(gap, below_image), grid, "up", origin)
