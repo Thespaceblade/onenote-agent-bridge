@@ -78,7 +78,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="image width in points (72 per inch); default: the page's first image, else 5 in")
     p.add_argument("--layout", choices=["grid", "flow"], default="grid",
                    help="grid: own box per item at the left margin, snapped to the page grid (default)")
-    p.add_argument("--space", type=int, default=None, help="blank grid squares under each image (default ~3.5 in)")
+    p.add_argument("--space", type=int, default=None, help="blank grid squares to leave under each image added (default: none, just --gap)")
     p.add_argument("--gap", type=int, default=2, help="grid squares between existing content and the first item")
     p.add_argument("--dry-run", action="store_true", help="show where things would go; write nothing")
     p = sub.add_parser("new-section", help="add a new section to a notebook (via the OneNote app)")
