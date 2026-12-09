@@ -74,7 +74,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--body-file", help="read the Markdown from a file")
     p.add_argument("-i", "--image", action="append", default=[], help="image file (repeatable, in order)")
     p.add_argument("-c", "--caption", action="append", default=[], help="caption for each image, in order")
-    p.add_argument("--width", type=float, default=720, help="max image width in points")
+    p.add_argument("--width", type=float, default=None,
+                   help="image width in points (72 per inch); default: the page's first image, else 5 in")
+    p.add_argument("--layout", choices=["grid", "flow"], default="grid",
+                   help="grid: own box per item at the left margin, snapped to the page grid (default)")
+    p.add_argument("--space", type=int, default=None, help="blank grid squares under each image (default ~3.5 in)")
+    p.add_argument("--gap", type=int, default=2, help="grid squares between existing content and the first item")
+    p.add_argument("--dry-run", action="store_true", help="show where things would go; write nothing")
     p = sub.add_parser("new-section", help="add a new section to a notebook (via the OneNote app)")
     p.add_argument("notebook"); p.add_argument("name")
     sub.add_parser("status", help="freshness of the local index")
@@ -147,7 +153,8 @@ def main(argv: list[str] | None = None) -> int:
             body = Path(a.body_file).read_text() if a.body_file else (
                 sys.stdin.read() if a.body == "-" else a.body)
             _dump(append_to_page(idx, a.page, a.notebook, body, a.image, a.caption, a.width,
-                                 section=a.section))
+                                 section=a.section, layout=a.layout, space_below_squares=a.space,
+                                 gap_squares=a.gap, dry_run=a.dry_run))
         elif a.cmd == "new-section":
             from .app_control import create_section
             _dump(create_section(idx, a.notebook, a.name))
