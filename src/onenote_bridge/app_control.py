@@ -1107,20 +1107,27 @@ def _bring_into_view(y_in: float, scale: float, frac: float = 0.7) -> _Geom:
 
 def _plan_grid(p: Page, style: str, zoom: float) -> dict:
     """Grid size, left edge and image width for this page (inches)."""
-    from .layout import GRID_IN, ink_period, read_layout
+    from .layout import GRID_IN, ink_period, ink_phase, read_layout
 
     lay = read_layout(p.id, p.title)
-    grid, source = GRID_IN.get(style), "paper style"
+    grid, origin = GRID_IN.get(style, (None, 0.0))
+    source = "paper style (measured)"
     if grid is None and lay and style:
         per = ink_period(lay.ink_bottoms)
         if per:
-            grid, source = per[0], "handwriting"
+            grid, source = per[0], f"estimated from handwriting ({style} isn't measured)"
     if grid is None:
-        grid, source = 1 / 6, ("no grid on this page" if not style else f"unknown size for {style}")
+        grid, source = 1 / 6, ("no grid on this page" if not style
+                               else f"unknown: {style} isn't measured and there isn't enough handwriting; 1/6 in steps")
+    if style and lay:  # where the lines start: this page's own handwriting knows best
+        ph = ink_phase(lay.ink_bottoms, grid)
+        if ph and (style not in GRID_IN or min(abs(ph[0] - origin), grid - abs(ph[0] - origin)) < 0.05):
+            origin = ph[0]
+    origin %= grid
     first = lay.first_picture() if lay else None
     title = lay.title_box() if lay else None
     left = first.x if first else (title.x if title else 0.5)
-    return {"layout": lay, "grid": grid, "grid_source": source, "left": left,
+    return {"layout": lay, "grid": grid, "origin": origin, "grid_source": source, "left": left,
             "first_width": first.w if first else None}
 
 
@@ -1162,13 +1169,17 @@ def _append_grid(p: Page, on_page, markdown: str, pngs: list, captions: list[str
                  image_width: float | None, space_below_squares: int | None, gap_squares: int,
                  paste, paste_image, dry_run: bool = False) -> dict:
     """Place each item in its own box at a computed grid point (see append_to_page)."""
-    from .layout import MIN_PAGE_IN, PASTE_DY_IN, SCROLL_PAD_PT, snap
+    from .layout import LEFT_MARGIN_IN, MIN_PAGE_IN, PASTE_DY_IN, SCROLL_PAD_PT, snap
 
     style, zoom = _view_info()
     scale = 96 * zoom  # screen points per page inch
     plan = _plan_grid(p, style, zoom)
-    lay, grid = plan["layout"], plan["grid"]
-    x0 = max(grid, snap(plan["left"], grid))
+    lay, grid, oy = plan["layout"], plan["grid"], plan["origin"]
+    # Vertical lines are assumed to start at x = 0. OneNote won't start a text box left of the
+    # page's 0.5-inch margin (it moves it there), so use the first grid line from there on.
+    x0 = snap(plan["left"], grid)
+    if x0 < LEFT_MARGIN_IN - 1e-6:
+        x0 = snap(LEFT_MARGIN_IN, grid, "up")
     width_in = image_width / 72 if image_width else (plan["first_width"] or 5.0)
     width_in = max(6, round(width_in / grid)) * grid
     reach = (SCROLL_PAD_PT - 30) / 96  # OneNote can only scroll this far past the content
@@ -1188,7 +1199,7 @@ def _append_grid(p: Page, on_page, markdown: str, pngs: list, captions: list[str
     after_image = lambda: max(work, gap, 0.6)  # noqa: E731
     # If the page ends with an image nobody has written under yet, leave it its work space.
     ends_with_image = bool(lay) and lay.ends_with_image(bottom)
-    y = snap(bottom + (after_image() if ends_with_image else gap), grid, "up")
+    y = snap(bottom + (after_image() if ends_with_image else gap), grid, "up", oy)
 
     items: list[tuple[str, dict[str, bytes], float]] = []  # (label, clipboard, height estimate)
     if markdown.strip():
@@ -1208,7 +1219,7 @@ def _append_grid(p: Page, on_page, markdown: str, pngs: list, captions: list[str
             placed.append({"item": label, "target_in": [round(x0, 4), round(y, 4)]})
             if label.startswith("image"):
                 placed[-1]["width_in"] = round(width_in, 4)
-            y = snap(y + est_h + (after_image() if label.startswith("image") else gap), grid, "up")
+            y = snap(y + est_h + (after_image() if label.startswith("image") else gap), grid, "up", oy)
     for label, types, est_h in ([] if dry_run else items):
         if not on_page(state()):
             raise AppControlError("OneNote moved away from the page; stopped. " + (
@@ -1216,7 +1227,9 @@ def _append_grid(p: Page, on_page, markdown: str, pngs: list, captions: list[str
         covered = ""
         for frac in (0.7, 0.45, 0.9):
             g = _bring_into_view(y, scale, frac)
-            cx, cy = g.lx + x0 * scale, g.ly + (y + PASTE_DY_IN) * scale
+            # OneNote stores the box at whole screen points: aim at the nearest one
+            cx = g.lx + round(x0 * scale) + 0.5
+            cy = g.ly + round((y + PASTE_DY_IN) * scale) + 0.5
             if not (g.sy + 4 < cy < g.sy + g.sh - 4 and g.sx + 4 < cx < g.sx + g.sw - 4):
                 continue
             try:
@@ -1239,8 +1252,8 @@ def _append_grid(p: Page, on_page, markdown: str, pngs: list, captions: list[str
         time.sleep(0.8)
         nb_, _g = _content_bottom(scale)
         bottom = max(nb_ if nb_ is not None else 0.0, y + est_h)
-        y = snap(bottom + (after_image() if label.startswith("image") else gap), grid, "up")
-    out = {"grid_in": round(grid, 4), "grid_from": plan["grid_source"], "paper_style": style or "plain",
+        y = snap(bottom + (after_image() if label.startswith("image") else gap), grid, "up", oy)
+    out = {"grid_in": round(grid, 5), "grid_origin_y_in": round(oy, 4), "grid_from": plan["grid_source"], "paper_style": style or "plain",
            "left_in": round(x0, 4), "placed": placed}
     if ends_with_image:
         out["left_space_under_last_image"] = True
@@ -1428,13 +1441,13 @@ def append_to_page(idx: OneNoteIndex, page: str, notebook: str | None = None, ma
 
         got = _placed_at(p, [tuple(d["target_in"]) for d in placement["placed"]],
                          min(60.0, verify_timeout or 30))
-        g = placement["grid_in"]
+        g, oy = placement["grid_in"], placement["grid_origin_y_in"]
         for d, xy in zip(placement["placed"], got):
             if xy is None:
                 d["actual_in"] = None
                 continue
             d["actual_in"] = [round(xy[0], 4), round(xy[1], 4)]
-            d["on_grid"] = all(abs(v - snap(v, g)) < 0.02 for v in xy)
+            d["on_grid"] = abs(xy[0] - snap(xy[0], g)) < 0.02 and abs(xy[1] - snap(xy[1], g, origin=oy)) < 0.02
         if any(d.get("actual_in") is None for d in placement["placed"]):
             placement.setdefault("notes", []).append(
                 "OneNote hasn't saved some new boxes yet, so their position couldn't be read back.")

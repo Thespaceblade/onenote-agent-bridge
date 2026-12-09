@@ -12,8 +12,11 @@ page's left margin, snapped to its grid. Reverse-engineered on 2026-12-09 (OneNo
     the "Current page" layout area, whose Accessibility position tracks scrolling exactly.
   * OneNote's scrollable height is (bottom of the lowest content) + 405 pt, never less than one
     11-inch page. So OneNote itself tells us where the page's content ends, text boxes included.
-  * The "Small Grid" paper style is 1/6 inch (12 pt) squares starting at the page's top-left:
-    on the user's grid pages, handwriting baselines repeat every 1/6 inch, phase ~0.
+  * OneNote for Mac doesn't store the paper style in its cache and leaves the grid out of Save
+    As PDF and thumbnails, so grid sizes were measured from handwriting on the user's own pages
+    (paper style read through Accessibility): stroke bottoms repeat at the grid spacing and sit
+    ~0.016 inch below a line. Small Grid: 1/6 inch (12 pt), lines at y = 0 mod 1/6 (5 pages).
+    Medium Grid: 0.39375 inch (1 cm), lines ~0.145 inch below each multiple (4 pages, +-0.01).
 The cache is only ever read.
 """
 
@@ -32,10 +35,12 @@ PT_PER_INCH = 96  # OneNote for Mac canvas points per page inch at 100% zoom
 SCROLL_PAD_PT = 405  # OneNote lets you scroll this far past the lowest content
 MIN_PAGE_IN = 11.0  # the scrollable page is never shorter than this
 PASTE_DY_IN = 7 / 96  # a paste lands 7 pt above the click point
+LEFT_MARGIN_IN = 0.5  # OneNote moves a new text box that starts left of this to it
 
-# Paper style -> square size in inches. Only the sizes measured on real pages are listed;
-# for anything else the grid is read from the handwriting (see ink_period), if there is enough.
-GRID_IN = {"Small Grid": 1 / 6}
+# Paper style -> (square size, y of the first horizontal line mod the size), inches. Only sizes
+# measured on real pages are listed; anything else is read from the handwriting (ink_period).
+GRID_IN = {"Small Grid": (1 / 6, 0.0), "Medium Grid": (0.39375, 0.145)}
+SIT_IN = 0.016  # handwriting stroke bottoms sit this far below the line they're written on
 
 
 @dataclass
@@ -156,7 +161,17 @@ def ink_period(bottoms: list[float]) -> tuple[float, float] | None:
     return best if best and best[1] > 0.3 else None
 
 
-def snap(v: float, step: float, how: str = "nearest") -> float:
-    n = v / step
+def ink_phase(bottoms: list[float], step: float) -> tuple[float, float] | None:
+    """(y of the grid's first line mod step, strength) from where handwriting sits, if clear."""
+    if len(bottoms) < 200:
+        return None
+    z = sum(cmath.exp(2j * math.pi * y / step) for y in bottoms) / len(bottoms)
+    if abs(z) < 0.3:
+        return None
+    return ((cmath.phase(z) / (2 * math.pi)) * step - SIT_IN) % step, abs(z)
+
+
+def snap(v: float, step: float, how: str = "nearest", origin: float = 0.0) -> float:
+    n = (v - origin) / step
     n = math.ceil(n - 1e-6) if how == "up" else round(n)
-    return round(n * step, 6)
+    return round(origin + n * step, 6)
