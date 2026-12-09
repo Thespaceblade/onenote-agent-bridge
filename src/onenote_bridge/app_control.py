@@ -1171,7 +1171,7 @@ def _append_grid(p: Page, on_page, markdown: str, pngs: list, captions: list[str
                  image_width: float | None, space_below_squares: int | None, gap_squares: int,
                  paste, paste_image, dry_run: bool = False) -> dict:
     """Place each item in its own box at a computed grid point (see append_to_page)."""
-    from .layout import LEFT_MARGIN_IN, MIN_PAGE_IN, PASTE_DY_IN, SCROLL_PAD_PT, snap
+    from .layout import IMAGE_CLEAR_IN, LEFT_MARGIN_IN, MIN_PAGE_IN, PASTE_DY_IN, SCROLL_PAD_PT, first_y, snap
 
     style, zoom = _view_info()
     scale = 96 * zoom  # screen points per page inch
@@ -1197,11 +1197,12 @@ def _append_grid(p: Page, on_page, markdown: str, pngs: list, captions: list[str
     if bottom is None:  # short page: OneNote's layout doesn't say, the cache does
         bottom = min(lay.cache_bottom() if lay else 1.5, MIN_PAGE_IN - SCROLL_PAD_PT / 96)
     # Under an image OneNote keeps an empty line in the image's box; a click on it would add to
-    # that box, so leave more room than that below any image.
-    after_image = lambda: max(work, gap, 0.6)  # noqa: E731
-    # If the page ends with an image nobody has written under yet, leave it its work space.
-    ends_with_image = bool(lay) and lay.ends_with_image(bottom)
-    y = snap(bottom + (after_image() if ends_with_image else gap), grid, "up", oy)
+    # that box, so leave more room than that below any image. Images added in this call get
+    # their work space under them; what's already on the page doesn't (the first item goes
+    # gap_squares under the lowest content, as the user expects).
+    after_image = lambda: max(work, gap, IMAGE_CLEAR_IN)  # noqa: E731
+    below_image = bool(lay) and lay.ends_with_image(bottom)
+    y = first_y(bottom, grid, oy, gap, below_image)
 
     items: list[tuple[str, dict[str, bytes], float]] = []  # (label, clipboard, height estimate)
     if markdown.strip():
@@ -1257,8 +1258,6 @@ def _append_grid(p: Page, on_page, markdown: str, pngs: list, captions: list[str
         y = snap(bottom + (after_image() if label.startswith("image") else gap), grid, "up", oy)
     out = {"grid_in": round(grid, 5), "grid_origin_y_in": round(oy, 4), "grid_from": plan["grid_source"], "paper_style": style or "plain",
            "left_in": round(x0, 4), "placed": placed}
-    if ends_with_image:
-        out["left_space_under_last_image"] = True
     if zoom != 1.0:
         out["zoom"] = zoom
     if notes:
@@ -1277,8 +1276,9 @@ def append_to_page(idx: OneNoteIndex, page: str, notebook: str | None = None, ma
 
     layout="grid" (default): each item goes in its own box at the page's left margin (the first
     image's left edge, else the title's), snapped to the page's grid, `gap_squares` below the
-    lowest content (ink, images and text), and each image is followed by `space_below_squares`
-    blank squares for handwritten work (default about 3.5 inches). Images in one call share a
+    lowest content (ink, images and text), and each image added is followed by
+    `space_below_squares` blank squares for handwritten work (default about 3.5 inches) before
+    the next item it adds. Images in one call share a
     width: `image_width` points (72 per inch), else the width of the page's first image, else
     5 inches, rounded to whole squares. layout="flow" types everything in one box at the
     bottom left, as earlier versions did. dry_run=True (grid only) works out and returns where

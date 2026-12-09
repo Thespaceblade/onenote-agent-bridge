@@ -236,9 +236,9 @@ def append_to_page(page: str, notebook: str | None = None, section: str | None =
     allow_duplicates=true.
     layout="grid" (default) places each item neatly: at the page's left margin (its first
     image's left edge, else the title's), snapped to the page's grid, gap_squares below the
-    lowest handwriting/image/text, with space_below_squares blank squares under each image for
-    handwritten work (default about 3.5 inches; if the page already ends with an image nobody has
-    written under, that space is left under it too). All images in one call get the same width:
+    lowest handwriting/image/text (just under it; at least 0.6 inch under an image), with
+    space_below_squares blank squares under each image it adds before the next one, for
+    handwritten work (default about 3.5 inches). All images in one call get the same width:
     image_width points (72 per inch), else the page's first image's width, else 5 inches, rounded
     to whole squares; full resolution is kept. layout="flow" puts everything in one box at the
     bottom left instead. dry_run=true returns where everything would go without writing.

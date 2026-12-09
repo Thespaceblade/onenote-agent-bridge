@@ -175,3 +175,15 @@ def snap(v: float, step: float, how: str = "nearest", origin: float = 0.0) -> fl
     n = (v - origin) / step
     n = math.ceil(n - 1e-6) if how == "up" else round(n)
     return round(origin + n * step, 6)
+
+
+# A click less than about 0.35 inch under an image lands in the image's box (OneNote keeps an
+# empty line under a pasted image), so a new box needs at least this much room below one.
+IMAGE_CLEAR_IN = 0.6
+
+
+def first_y(bottom: float, grid: float, origin: float, gap: float, below_image: bool) -> float:
+    """Top of the first new box: `gap` below the lowest content, on a grid line. Below an image
+    it needs IMAGE_CLEAR_IN instead if that's more. Never the work space reserved under images
+    added in the same call: the user wants new items just under what's already there."""
+    return snap(bottom + (max(gap, IMAGE_CLEAR_IN) if below_image else gap), grid, "up", origin)
