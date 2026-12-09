@@ -1111,7 +1111,9 @@ def _plan_grid(p: Page, style: str, zoom: float) -> dict:
 
     lay = read_layout(p.id, p.title)
     grid, origin = GRID_IN.get(style, (None, 0.0))
-    source = "paper style (measured)"
+    source = {"Small Grid": "Small Grid: measured (1/6 in)",
+              "Medium Grid": "Medium Grid: measured from handwriting on your Medium Grid pages (1 cm)"
+              }.get(style, "")
     if grid is None and lay and style:
         per = ink_period(lay.ink_bottoms)
         if per:
