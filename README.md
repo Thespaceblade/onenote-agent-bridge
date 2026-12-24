@@ -1,4 +1,8 @@
-# OneNote Agent Bridge
+<h1 align="center">OneNote Agent Bridge</h1>
+
+<p align="center">Let AI agents read your OneNote for Mac, handwriting included.</p>
+
+<img src=".github/images/banner.png" width="100%" alt="OneNote Agent Bridge">
 
 Let AI agents (Claude Code, Claude Desktop, Codex, Cursor and others) **read your OneNote notebooks on a Mac**, including **handwritten notes and math**, **add new pages and sections**, and **add text and images to the end of existing pages**. There are no screenshots, no computer use and no cloud sign-in, so it works with school and work accounts that block third-party apps.
 
